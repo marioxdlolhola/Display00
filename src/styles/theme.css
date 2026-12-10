@@ -1,0 +1,141 @@
+/* ===========================================================================
+   Display00 · tokens de diseño
+   Todos los colores de la interfaz salen de aquí. El tema se elige con
+   <html data-theme="light|dark"> (lo pone src/lib/theme.ts).
+   =========================================================================== */
+
+:root {
+  /* Tipografía */
+  --font: "Inter", "Inter Variable", "Segoe UI", system-ui, -apple-system, sans-serif;
+  --font-mono: "JetBrains Mono", "Fira Code", ui-monospace, monospace;
+  --fs-xs: 11px;
+  --fs-sm: 12px;
+  --fs-md: 13px;
+  --fs-base: 14px;
+  --fs-lg: 16px;
+  --fs-xl: 18px;
+
+  /* Radios y espaciado */
+  --r-xs: 5px;
+  --r-sm: 7px;
+  --r-md: 9px;
+  --r-lg: 12px;
+  --r-xl: 16px;
+  --r-full: 999px;
+
+  /* Movimiento */
+  --ease: cubic-bezier(.2, .7, .2, 1);
+  --t-fast: .12s;
+  --t: .18s;
+
+  /* Marca (igual en ambos temas) */
+  --brand-1: #7c9cff;
+  --brand-2: #a78bfa;
+}
+
+/* ---------------------------------------------------------------- Oscuro */
+:root,
+[data-theme="dark"] {
+  color-scheme: dark;
+
+  --bg: #0d0f13;
+  --bg-canvas: #0b0d11;
+  --surface: #14171c;
+  --surface-2: #1a1e25;
+  --surface-3: #21262f;
+  --hover: rgba(255, 255, 255, .05);
+  --active: rgba(255, 255, 255, .08);
+
+  --border: #232833;
+  --border-strong: #313847;
+  --divider: rgba(255, 255, 255, .06);
+
+  --text: #e8eaef;
+  --text-2: #b3b9c6;
+  --muted: #7f8798;
+
+  --accent: #7c9cff;
+  --accent-hover: #93adff;
+  --accent-fg: #0a0c12;
+  --accent-soft: rgba(124, 156, 255, .12);
+  --accent-ring: rgba(124, 156, 255, .35);
+
+  --success: #4ade80;
+  --success-soft: rgba(74, 222, 128, .12);
+  --warning: #fbbf24;
+  --warning-soft: rgba(251, 191, 36, .1);
+  --warning-border: rgba(251, 191, 36, .25);
+  --danger: #f87171;
+  --danger-soft: rgba(248, 113, 113, .1);
+  --danger-border: rgba(248, 113, 113, .3);
+
+  --track: #353c4a;
+  --thumb: #ffffff;
+
+  --grid: rgba(255, 255, 255, .035);
+  --canvas-glow: rgba(124, 156, 255, .06);
+  --monitor-bg: linear-gradient(165deg, #252b37 0%, #1a1e27 100%);
+  --monitor-border: #3a4254;
+  --monitor-gloss: rgba(255, 255, 255, .05);
+  --mirror-bg: linear-gradient(165deg, rgba(124, 156, 255, .2), rgba(167, 139, 250, .14));
+
+  --code-bg: #0a0c10;
+  --backdrop: rgba(5, 7, 10, .62);
+
+  --shadow-sm: 0 1px 2px rgba(0, 0, 0, .4);
+  --shadow-md: 0 6px 18px rgba(0, 0, 0, .35);
+  --shadow-lg: 0 24px 60px rgba(0, 0, 0, .55);
+}
+
+/* ----------------------------------------------------------------- Claro */
+[data-theme="light"] {
+  color-scheme: light;
+
+  --bg: #f4f5f8;
+  --bg-canvas: #eef0f4;
+  --surface: #ffffff;
+  --surface-2: #f6f7f9;
+  --surface-3: #eceef2;
+  --hover: rgba(15, 23, 42, .045);
+  --active: rgba(15, 23, 42, .07);
+
+  --border: #e2e5eb;
+  --border-strong: #cdd2db;
+  --divider: rgba(15, 23, 42, .07);
+
+  --text: #151922;
+  --text-2: #3f4654;
+  --muted: #6b7384;
+
+  --accent: #4b67e8;
+  --accent-hover: #3a56d6;
+  --accent-fg: #ffffff;
+  --accent-soft: rgba(75, 103, 232, .09);
+  --accent-ring: rgba(75, 103, 232, .3);
+
+  --success: #15803d;
+  --success-soft: rgba(22, 163, 74, .1);
+  --warning: #a16207;
+  --warning-soft: rgba(234, 179, 8, .12);
+  --warning-border: rgba(202, 138, 4, .3);
+  --danger: #dc2626;
+  --danger-soft: rgba(220, 38, 38, .07);
+  --danger-border: rgba(220, 38, 38, .25);
+
+  --track: #cdd2db;
+  --thumb: #ffffff;
+
+  --grid: rgba(15, 23, 42, .05);
+  --canvas-glow: rgba(75, 103, 232, .06);
+  --monitor-bg: linear-gradient(165deg, #ffffff 0%, #f3f5f8 100%);
+  --monitor-border: #c9d0da;
+  --monitor-gloss: rgba(255, 255, 255, .7);
+  --mirror-bg: linear-gradient(165deg, rgba(75, 103, 232, .12), rgba(139, 92, 246, .1));
+
+  --code-bg: #f6f7f9;
+  --backdrop: rgba(30, 36, 48, .32);
+
+  --shadow-sm: 0 1px 2px rgba(15, 23, 42, .06);
+  --shadow-md: 0 4px 14px rgba(15, 23, 42, .08), 0 1px 3px rgba(15, 23, 42, .05);
+  --shadow-lg: 0 24px 56px rgba(15, 23, 42, .16), 0 4px 12px rgba(15, 23, 42, .06);
+}

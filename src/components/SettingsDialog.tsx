@@ -1,8 +1,9 @@
 import { useEffect, useRef, useState } from "react";
 import { forgetMonitor, getSettings, knownMonitors, setAutoConfigure } from "../lib/api";
 import type { KnownMonitor, Settings } from "../lib/types";
-import { IconMonitor } from "./icons";
 import "./dialogs.css";
+import { IconAuto, IconMonitor, IconMoon, IconSun } from "./icons";
+import { THEME_LABEL, type Theme, useTheme } from "../lib/theme";
 
 interface Props {
   onClose: () => void;
@@ -85,6 +86,7 @@ function MemoryItem({ k, onForget }: { k: KnownMonitor; onForget: () => void }) 
 }
 
 export function SettingsDialog({ onClose }: Props) {
+  const [theme, setTheme] = useTheme();
   const [settings, setSettings] = useState<Settings | null>(null);
   const [known, setKnown] = useState<KnownMonitor[]>([]);
   const [busy, setBusy] = useState(false);
@@ -146,6 +148,35 @@ export function SettingsDialog({ onClose }: Props) {
         </div>
 
         <div className="dlg-body">
+          <section className="dlg-section">
+            <div className="dlg-section-head">
+              <h3>Apariencia</h3>
+            </div>
+            <div className="dlg-card">
+              <div className="dlg-row">
+                <span className="toggle-text">
+                  <strong>Tema</strong>
+                  <small>"Sistema" sigue el tema claro u oscuro del escritorio.</small>
+                </span>
+                <div className="segmented" role="radiogroup" aria-label="Tema">
+                  {(["system", "light", "dark"] as Theme[]).map((t) => (
+                    <button
+                      key={t}
+                      type="button"
+                      role="radio"
+                      aria-checked={theme === t}
+                      className={theme === t ? "active" : ""}
+                      onClick={() => setTheme(t)}
+                    >
+                      {t === "light" ? <IconSun /> : t === "dark" ? <IconMoon /> : <IconAuto />}
+                      {THEME_LABEL[t]}
+                    </button>
+                  ))}
+                </div>
+              </div>
+            </div>
+          </section>
+
           <section className="dlg-section">
             <div className="dlg-section-head">
               <h3>Automatización</h3>

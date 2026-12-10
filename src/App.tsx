@@ -3,7 +3,17 @@ import { listen } from "@tauri-apps/api/event";
 import { ConfirmDialog } from "./components/ConfirmDialog";
 import { LayoutCanvas } from "./components/LayoutCanvas";
 import { friendlyName, MonitorPanel } from "./components/MonitorPanel";
-import { IconCode, IconLaptop, IconMonitor, IconRefresh, IconSettings } from "./components/icons";
+import {
+  IconAuto,
+  IconCode,
+  IconLaptop,
+  IconMonitor,
+  IconMoon,
+  IconRefresh,
+  IconSettings,
+  IconSun,
+} from "./components/icons";
+import { THEME_LABEL, type Theme, useTheme } from "./lib/theme";
 import { SettingsDialog } from "./components/SettingsDialog";
 import {
   applyMonitors,
@@ -32,7 +42,10 @@ function merge(current: Monitor[], original: Monitor[], next: Monitor[]): Monito
   });
 }
 
+const NEXT_THEME: Record<Theme, Theme> = { system: "light", light: "dark", dark: "system" };
+
 export default function App() {
+  const [theme, setTheme] = useTheme();
   const [monitors, setMonitors] = useState<Monitor[]>([]);
   const [original, setOriginal] = useState<Monitor[]>([]);
   const originalRef = useRef<Monitor[]>([]);
@@ -187,6 +200,14 @@ export default function App() {
           </button>
           <button className="icon" onClick={load} title="Volver a leer las pantallas">
             <IconRefresh />
+          </button>
+          <span className="sep" />
+          <button
+            className="icon"
+            onClick={() => setTheme(NEXT_THEME[theme])}
+            title={`Tema: ${THEME_LABEL[theme]} (cambiar a ${THEME_LABEL[NEXT_THEME[theme]]})`}
+          >
+            {theme === "light" ? <IconSun /> : theme === "dark" ? <IconMoon /> : <IconAuto />}
           </button>
           <button className="icon" onClick={() => setShowSettings(true)} title="Ajustes">
             <IconSettings />
