@@ -12,3 +12,4 @@ serde = { workspace = true }
 serde_json = { workspace = true }
 minisign-verify = "0.3"
 sha2 = "0.11"
+libc = "0.2"

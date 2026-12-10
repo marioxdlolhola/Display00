@@ -575,16 +575,26 @@ fn is_included(flavor: Flavor, dir: &Path, main_src: &str, file: &Path) -> bool 
         })
 }
 
-/// ¿Se puede escribir en el fichero? No si es de solo lectura o vive en /nix/store.
-fn is_writable(path: &Path) -> bool {
+/// ¿Se puede escribir en el fichero? No si no existe, vive en /nix/store, es de
+/// solo lectura o su sistema de archivos lo es.
+///
+/// NUNCA abre el fichero: abrirlo en escritura (aunque no se escriba nada) y
+/// cerrarlo emite `IN_CLOSE_WRITE`, y Hyprland, que vigila su configuración,
+/// la recarga (y eso reenciende la pantalla del portátil con la tapa cerrada).
+/// `access(2)` cubre permisos, root y `EROFS` sin tocar el fichero.
+pub fn can_write(path: &Path) -> bool {
+    use std::os::unix::ffi::OsStrExt;
     let Ok(real) = std::fs::canonicalize(path) else {
         return false;
     };
     if real.starts_with("/nix/store") {
         return false;
     }
-    std::fs::metadata(&real).is_ok_and(|m| !m.permissions().readonly())
-        && std::fs::OpenOptions::new().append(true).open(&real).is_ok()
+    let Ok(c_path) = std::ffi::CString::new(real.as_os_str().as_bytes()) else {
+        return false;
+    };
+    // SAFETY: `c_path` es una cadena C válida terminada en NUL durante la llamada.
+    unsafe { libc::access(c_path.as_ptr(), libc::W_OK) == 0 }
 }
 
 pub fn include_status_in(dir: &Path) -> IncludeStatus {
@@ -604,7 +614,7 @@ pub fn include_status_in(dir: &Path) -> IncludeStatus {
         std::fs::read_to_string(&main).is_ok_and(|src| is_included(flavor, dir, &src, &file));
     IncludeStatus {
         flavor,
-        writable: is_writable(&main),
+        writable: can_write(&main),
         file,
         main,
         included,

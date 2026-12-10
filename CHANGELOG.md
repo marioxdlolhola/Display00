@@ -3,6 +3,12 @@
 Todos los cambios relevantes de Display00 se documentan en este archivo.
 El formato sigue [Keep a Changelog](https://keepachangelog.com/es-ES/1.1.0/).
 
+## [0.4.7] - 2026-12-10
+
+### Correcciones
+
+- Con la tapa cerrada y un monitor externo, abrir Display00, abrir Ajustes o seleccionar una pantalla ya no hace parpadear la pantalla ni enciende un instante la del portátil (Display00 ya no provoca recargas de la configuración de Hyprland al consultarla).
+
 ## [0.4.6] - 2026-12-10
 
 ### Novedades

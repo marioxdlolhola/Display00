@@ -7,6 +7,7 @@ use std::path::{Path, PathBuf};
 
 use serde::Serialize;
 
+use crate::config::can_write;
 use crate::ipc::config_dir;
 
 pub const MARKER_CONF: &str = "# [Display00] desactivado: ";
@@ -346,11 +347,6 @@ fn real_path(p: &Path) -> PathBuf {
     std::fs::canonicalize(p).unwrap_or_else(|_| p.to_path_buf())
 }
 
-fn writable(p: &Path) -> bool {
-    let real = real_path(p);
-    !real.starts_with("/nix/store") && std::fs::OpenOptions::new().append(true).open(&real).is_ok()
-}
-
 fn timestamp() -> String {
     let secs = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
@@ -382,7 +378,7 @@ struct Edit {
 
 /// Comprueba que todos los ficheros se pueden escribir (sin tocar nada).
 fn check_writable(edits: &[Edit]) -> Result<(), String> {
-    let blocked: Vec<&Edit> = edits.iter().filter(|e| !writable(&e.path)).collect();
+    let blocked: Vec<&Edit> = edits.iter().filter(|e| !can_write(&e.path)).collect();
     if blocked.is_empty() {
         return Ok(());
     }
@@ -739,7 +735,7 @@ hl.monitor({\n  output = \"eDP-1\", -- (x)\n  mode = \"preferred\",\n})\n";
         let c = scan_in(&d).unwrap();
         let p = d.join("hyprland.conf");
         std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o444)).unwrap();
-        if std::fs::OpenOptions::new().append(true).open(&p).is_err() {
+        if !can_write(&p) {
             let e = disable_in(&d, &c).unwrap_err();
             assert!(e.contains("1: monitor=B,disable"), "{e}");
             assert_eq!(r(&d, "hyprland.conf"), "monitor=B,disable\n");
