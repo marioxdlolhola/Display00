@@ -59,6 +59,18 @@ impl SavedOutput {
         }
     }
 
+    fn to_lua_file(&self) -> String {
+        let mut s = format!(
+            "hl.monitor({{\n    output = {:?},\n    mode = {:?},\n    position = {:?},\n    scale = {},\n",
+            self.output, self.mode, self.position, self.scale
+        );
+        if self.transform != 0 {
+            s.push_str(&format!("    transform = {},\n", self.transform));
+        }
+        s.push_str(&format!("    vrr = {}\n}})\n", u8::from(self.vrr)));
+        s
+    }
+
     fn to_lua(&self) -> String {
         format!(
             "hl.monitor({{ output = {:?}, mode = {:?}, position = {:?}, scale = {}, transform = {}, vrr = {}, disabled = false }})",
@@ -314,6 +326,14 @@ fn lock_session() {
     if let Err(e) = spawned {
         log(&format!("error al bloquear: {e}"));
     }
+}
+
+/// Si el modo tapa mantiene desactivada esta salida, devuelve su regla real (la que
+/// tenía antes de cerrar la tapa) para guardarla en disco en vez de "desactivada".
+pub fn held_rule(output: &str) -> Option<String> {
+    let state: State = serde_json::from_str(&std::fs::read_to_string(state_path()).ok()?).ok()?;
+    let saved = state.saved?;
+    (state.disabled_by_us && saved.output == output).then(|| saved.to_lua_file())
 }
 
 pub fn log(msg: &str) {

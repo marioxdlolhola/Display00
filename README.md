@@ -8,7 +8,9 @@ Gestor de pantallas para **Hyprland**, ligero y 100 % local. Backend en **Rust**
 - Lienzo con los monitores a escala, arrastrables y con ajuste a los bordes.
 - Panel para modo, posición, escala, rotación, VRR y activar o desactivar cada monitor.
 - **Modo tapa** (en la pantalla interna): al cerrar la tapa con un monitor HDMI/DisplayPort activo, ese pasa a ser el único. Si se apaga el externo con la tapa cerrada, el equipo sigue encendido y todo se recupera al encender un monitor o abrir la tapa. Lo gestiona el daemon `display00d`.
-- Vista previa de la configuración en formato `monitors.lua` (Hyprland ≥ 0.55) y `monitors.conf`. Todavía no escribe ni aplica nada.
+- **Aplicar cambios** en caliente con confirmación al estilo Windows: si no se confirma en 15 s se revierte solo (la cuenta atrás corre en el backend, funciona aunque te quedes sin imagen).
+- Al confirmar se guarda en `~/.config/hypr/monitors.lua` (o `monitors.conf`), con copia `.bak`, conservando las reglas de monitores que no estén conectados.
+- Vista previa de la configuración en formato Lua y conf.
 
 ## Requisitos (Arch)
 

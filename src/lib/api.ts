@@ -15,3 +15,10 @@ export const getSettings = () => invoke<Settings>("get_settings");
 
 export const saveSettings = (settings: Settings) =>
   invoke<Settings>("save_settings", { settings });
+
+export const applyMonitors = (monitors: Monitor[]) =>
+  invoke<{ revertIn: number }>("apply_monitors", { monitors });
+
+export const confirmApply = () => invoke<string>("confirm_apply");
+
+export const revertApply = () => invoke<void>("revert_apply");

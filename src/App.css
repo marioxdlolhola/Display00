@@ -178,3 +178,32 @@ button.primary {
   padding-left: 12px; border-left: 2px solid var(--border);
 }
 .sub input[type="text"] { font-family: "JetBrains Mono", ui-monospace, monospace; font-size: 12px; }
+
+/* Aplicar / confirmar */
+button:disabled { opacity: .45; cursor: not-allowed; }
+.brand .chip { margin-left: 6px; }
+.error { cursor: pointer; }
+
+.modal.confirm { width: min(460px, 90vw); }
+.confirm-body { display: flex; align-items: center; gap: 18px; padding: 22px 22px 8px; }
+.confirm-body h2 { margin: 0 0 4px; }
+.countdown {
+  --p: 1;
+  flex: none; width: 56px; height: 56px; border-radius: 50%;
+  display: grid; place-items: center;
+  background: conic-gradient(var(--accent) calc(var(--p) * 360deg), var(--border) 0);
+  transition: background 1s linear;
+}
+.countdown span {
+  display: grid; place-items: center; width: 46px; height: 46px; border-radius: 50%;
+  background: var(--surface); font-weight: 700; font-size: 18px;
+}
+
+.toast {
+  position: fixed; left: 50%; bottom: 24px; transform: translateX(-50%);
+  padding: 10px 16px; border-radius: 10px; font-size: 13px;
+  background: var(--surface-2); border: 1px solid var(--border);
+  box-shadow: 0 8px 24px rgba(0,0,0,.4);
+  animation: toast-in .2s ease-out;
+}
+@keyframes toast-in { from { opacity: 0; transform: translate(-50%, 8px); } }
