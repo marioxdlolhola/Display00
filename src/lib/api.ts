@@ -1,5 +1,5 @@
 import { invoke } from "@tauri-apps/api/core";
-import type { ConfigPreview, Conflict, KnownMonitor, LidStatus, Monitor, Settings, SystemInfo, TakeoverResult } from "./types";
+import type { ConfigPreview, Conflict, KnownMonitor, LidStatus, Monitor, Settings, SystemInfo, TakeoverResult, UpdateStatus } from "./types";
 
 export const getMonitors = () => invoke<Monitor[]>("get_monitors");
 
@@ -45,3 +45,11 @@ export const restorePreviousConfig = () => invoke<number>("restore_previous_conf
 export const autoPlan = () => invoke<Monitor[]>("auto_plan");
 
 export const completeOnboarding = () => invoke<void>("complete_onboarding");
+
+/** Estado de actualizaciones sin red; null si el backend no lo ofrece. */
+export const updateStatus = (): Promise<UpdateStatus | null> =>
+  invoke<UpdateStatus>("update_status").catch(() => null);
+
+export const checkUpdates = () => invoke<UpdateStatus>("check_updates");
+
+export const installUpdate = () => invoke<void>("install_update");

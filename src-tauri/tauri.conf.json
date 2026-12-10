@@ -1,7 +1,7 @@
 {
   "$schema": "https://schema.tauri.app/config/2",
   "productName": "Display00",
-  "version": "0.3.0",
+  "version": "0.4.0",
   "identifier": "net.apfutura.display00",
   "build": {
     "beforeDevCommand": "cargo build -p display00d && pnpm dev",
@@ -43,7 +43,7 @@
     "license": "MIT",
     "category": "Utility",
     "shortDescription": "Display settings manager for Hyprland",
-    "longDescription": "Gestor de pantallas para Hyprland con autoconfiguración de monitores y modo tapa (daemon display00d). / Display settings manager for Hyprland with monitor auto-configuration and lid mode (display00d daemon).",
+    "longDescription": "Gestor de pantallas para Hyprland con autoconfiguraci\u00f3n de monitores y modo tapa (daemon display00d). / Display settings manager for Hyprland with monitor auto-configuration and lid mode (display00d daemon).",
     "linux": {
       "deb": {
         "depends": [
@@ -56,8 +56,13 @@
         "section": "utils",
         "files": {
           "/usr/lib/systemd/user/display00d.service": "../packaging/systemd/display00d.service",
-          "/usr/bin/display00d": "../target/release/display00d"
-        }
+          "/usr/bin/display00d": "../target/release/display00d",
+          "/usr/lib/systemd/system/display00-update.service": "../packaging/systemd/display00-update.service",
+          "/usr/lib/systemd/system/display00-update.timer": "../packaging/systemd/display00-update.timer"
+        },
+        "postInstallScript": "../packaging/scripts/postinst.sh",
+        "preRemoveScript": "../packaging/scripts/prerm.sh",
+        "postRemoveScript": "../packaging/scripts/postrm.sh"
       },
       "rpm": {
         "depends": [
@@ -69,8 +74,13 @@
         ],
         "files": {
           "/usr/lib/systemd/user/display00d.service": "../packaging/systemd/display00d.service",
-          "/usr/bin/display00d": "../target/release/display00d"
-        }
+          "/usr/bin/display00d": "../target/release/display00d",
+          "/usr/lib/systemd/system/display00-update.service": "../packaging/systemd/display00-update.service",
+          "/usr/lib/systemd/system/display00-update.timer": "../packaging/systemd/display00-update.timer"
+        },
+        "postInstallScript": "../packaging/scripts/postinst.sh",
+        "preRemoveScript": "../packaging/scripts/prerm.sh",
+        "postRemoveScript": "../packaging/scripts/postrm.sh"
       },
       "appimage": {
         "files": {

@@ -54,6 +54,14 @@ fn main() {
         println!("{USAGE}");
         return;
     }
+    if has("--install-daemon", "--install-daemon") {
+        // Lo usa el daemon tras actualizar el AppImage: refresca su copia y lo reinicia.
+        if let Err(e) = display00_core::service::ensure_running() {
+            eprintln!("{e}");
+            std::process::exit(1);
+        }
+        return;
+    }
     let interactive = std::io::stdin().is_terminal() || std::io::stdout().is_terminal();
     if interactive
         && !has("--foreground", "-f")

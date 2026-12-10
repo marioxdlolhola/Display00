@@ -59,8 +59,14 @@ Todo funciona en local: sin cuentas, sin red, sin telemetría.
 - Tema claro, oscuro o del sistema. Vista previa de la configuración generada (Lua y conf). Atajos: flechas, Mayús, Ctrl+Intro / Ctrl+S, Esc, Ctrl+Z.
 - Tiempo real: refleja los cambios de monitores y de la tapa sin perder lo que estés editando.
 
+**Servicio siempre activo**
+- `display00d` queda habilitado desde la instalación y funciona sin abrir la app: aplica la mejor configuración al conectar una pantalla, aprende también los cambios hechos fuera de Display00 y reaplica tu configuración tras `hyprctl reload` ([detalles](docs/USAGE.md#servicio-siempre-activo)).
+
+**Actualizaciones automáticas y firmadas**
+- Cada versión publicada va firmada con minisign y solo se instalan versiones con firma válida. Se actualiza sola según el tipo de instalación y se puede desactivar en **Ajustes → Actualizaciones** ([detalles](docs/INSTALL.md#actualizaciones-automáticas)).
+
 **Ligereza**
-- Daemon de ~0,5 MB y ~2 MB de RAM; lecturas directas por el socket de Hyprland.
+- Daemon de ~0,5 MB y ~2 MB de RAM; lecturas directas por el socket de Hyprland. En reposo consume casi nada.
 
 ## Requisitos
 
@@ -79,18 +85,18 @@ Todo funciona en local: sin cuentas, sin red, sin telemetría.
 
 ## Instalación rápida
 
-Descarga desde la [última release](https://github.com/marioxdlolhola/Display00/releases/latest) (guía completa y verificación SHA256 en [docs/INSTALL.md](docs/INSTALL.md)):
+Descarga desde la [última release](https://github.com/marioxdlolhola/Display00/releases/latest) (guía completa y verificación de firma y SHA256 en [docs/INSTALL.md](docs/INSTALL.md)):
 
 ```sh
 # Debian / Ubuntu / Mint / Pop!_OS / Kali
-wget https://github.com/marioxdlolhola/Display00/releases/latest/download/Display00_0.3.0_amd64.deb
-sudo apt install ./Display00_0.3.0_amd64.deb
+wget https://github.com/marioxdlolhola/Display00/releases/latest/download/Display00_0.4.0_amd64.deb
+sudo apt install ./Display00_0.4.0_amd64.deb
 
 # Fedora
-sudo dnf install https://github.com/marioxdlolhola/Display00/releases/latest/download/Display00-0.3.0-1.x86_64.rpm
+sudo dnf install https://github.com/marioxdlolhola/Display00/releases/latest/download/Display00-0.4.0-1.x86_64.rpm
 
 # openSUSE
-sudo zypper install --allow-unsigned-rpm https://github.com/marioxdlolhola/Display00/releases/latest/download/Display00-0.3.0-1.x86_64.rpm
+sudo zypper install --allow-unsigned-rpm https://github.com/marioxdlolhola/Display00/releases/latest/download/Display00-0.4.0-1.x86_64.rpm
 
 # Arch (garantizado, desde el repositorio)
 git clone https://github.com/marioxdlolhola/Display00 && cd Display00/packaging/arch && makepkg -si
@@ -99,11 +105,11 @@ git clone https://github.com/marioxdlolhola/Display00 && cd Display00/packaging/
 nix run github:marioxdlolhola/Display00
 
 # Cualquier distro
-wget https://github.com/marioxdlolhola/Display00/releases/latest/download/Display00_0.3.0_amd64.AppImage
-chmod +x Display00_0.3.0_amd64.AppImage && ./Display00_0.3.0_amd64.AppImage
+wget https://github.com/marioxdlolhola/Display00/releases/latest/download/Display00_0.4.0_amd64.AppImage
+chmod +x Display00_0.4.0_amd64.AppImage && ./Display00_0.4.0_amd64.AppImage
 ```
 
-> Si hay una versión posterior a 0.3.0, cambia el número en el nombre del archivo (consulta la página de la release).
+> Si hay una versión posterior a 0.4.0, cambia el número en el nombre del archivo (consulta la página de la release).
 
 ## Abrir Display00
 
@@ -122,7 +128,7 @@ Si aparece `display00: command not found`, mira [la solución](docs/TROUBLESHOOT
 1. Abre **Display00** desde el menú de aplicaciones o con `display00`. No hace falta tocar la terminal ni editar archivos.
 2. Sigue el **asistente de primer arranque**: Bienvenida, **Tu sistema** (versión de Hyprland, configuración Lua o clásica, monitores y reglas de monitor anteriores encontradas), y elige **Que Display00 gestione tus pantallas** (recomendado) o **Ahora no**.
 3. Si lo activas, confirma la lista de reglas anteriores que se van a desactivar. Display00 recuerda tus monitores, escribe su archivo, añade la línea de include si falta, recarga Hyprland y propone la mejor configuración; tienes **15 s** para conservarla, o se revierte.
-4. En un portátil, el asistente te pregunta por el **modo tapa** (apagar la interna al cerrar la tapa). La app activa el servicio `display00d` por ti.
+4. En un portátil, el asistente te pregunta por el **modo tapa** (apagar la interna al cerrar la tapa). El servicio `display00d` ya está activo (la app lo activa por ti si no lo estuviera).
 5. Después, arrastra las pantallas, cambia resolución, escala, etc. y pulsa **Aplicar** (Ctrl+Intro).
 6. Si Hyprland no está en ejecución, la app muestra "Hyprland no está en ejecución" con **Reintentar**.
 
@@ -140,6 +146,7 @@ Guía completa de la interfaz: [docs/USAGE.md](docs/USAGE.md).
 | Estado del modo tapa | `~/.local/state/display00/clamshell.json` |
 | Unidad systemd (si la crea la app) | `~/.config/systemd/user/display00d.service` |
 | Copia del daemon (AppImage / compilación local) | `~/.local/share/display00/display00d` |
+| Clave pública de firma (en el repositorio) | `packaging/minisign.pub` |
 | Logs | `journalctl --user -u display00d -f` |
 
 ## Problemas frecuentes

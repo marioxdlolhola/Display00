@@ -48,7 +48,41 @@ jobs:
           cp README.md LICENSE "$T/" 2>/dev/null || true
           tar -czf "out/$T.tar.gz" "$T"
           cd out && sha256sum -- * > SHA256SUMS
+      - name: Sign SHA256SUMS (minisign)
+        env:
+          MINISIGN_SECRET_KEY: ${{ secrets.MINISIGN_SECRET_KEY }}
+        run: |
+          if [ -z "$MINISIGN_SECRET_KEY" ]; then
+            echo "::warning title=Unsigned release::MINISIGN_SECRET_KEY is not set: SHA256SUMS.minisig will NOT be published and the auto-updater will refuse this release."
+            exit 0
+          fi
+          sudo apt-get install -y minisign
+          KEY="$(mktemp)"
+          trap 'rm -f "$KEY"' EXIT
+          chmod 600 "$KEY"
+          printf '%s\n' "$MINISIGN_SECRET_KEY" > "$KEY"
+          minisign -S -s "$KEY" -m out/SHA256SUMS -x out/SHA256SUMS.minisig \
+            -t "Display00 ${GITHUB_REF_NAME}"
+      - name: Release notes from CHANGELOG.md
+        run: |
+          VERSION="${GITHUB_REF_NAME#v}"
+          awk -v v="$VERSION" '
+            /^## \[/ { if (on) exit; if (index($0, "## [" v "]") == 1) { on = 1; next } }
+            on { print }
+          ' CHANGELOG.md | sed -e :a -e '/^[[:space:]]*$/{$d;N;ba' -e '}' | sed '/./,$!d' > release-notes.md
+          if [ ! -s release-notes.md ]; then
+            echo "::error title=Missing changelog::CHANGELOG.md has no section '## [$VERSION]' (or it is empty). Write it before tagging."
+            exit 1
+          fi
+          {
+            echo
+            echo "---"
+            echo
+            echo "Instalación: [docs/INSTALL.md](https://github.com/${GITHUB_REPOSITORY}/blob/${GITHUB_REF_NAME}/docs/INSTALL.md)."
+            echo "Verifica las descargas con \`SHA256SUMS\` y su firma \`SHA256SUMS.minisig\` (minisign, clave en \`packaging/minisign.pub\`)."
+          } >> release-notes.md
+          cat release-notes.md
       - uses: softprops/action-gh-release@v2
         with:
           files: out/*
-          generate_release_notes: true
+          body_path: release-notes.md

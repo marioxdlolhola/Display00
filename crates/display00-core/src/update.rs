@@ -1,0 +1,749 @@
+//! Actualizaciones automáticas: detección del tipo de instalación, consulta de la última
+//! versión en GitHub, verificación (firma minisign de `SHA256SUMS` + sha256) e instalación.
+//!
+//! Sin dependencias HTTP: se usa `curl` (o `wget`). La firma es obligatoria.
+
+use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
+
+use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
+
+use crate::service;
+
+const REPO: &str = "marioxdlolhola/Display00";
+const PUBKEY: &str = include_str!("../../../packaging/minisign.pub");
+const CHECK_EVERY: u64 = 6 * 3600;
+pub const CURRENT: &str = env!("CARGO_PKG_VERSION");
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub enum InstallKind {
+    Deb,
+    Rpm,
+    AppImage,
+    /// install.sh / tarball en `~/.local` o `/usr/local`.
+    Local,
+    Pacman,
+    Nix,
+    /// Compilado desde el árbol de fuentes o desconocido.
+    Dev,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct UpdateStatus {
+    pub current: String,
+    pub latest: Option<String>,
+    pub available: bool,
+    pub kind: InstallKind,
+    /// Display00 puede instalar la actualización por sí mismo.
+    pub automatic: bool,
+    pub instructions: Option<String>,
+    pub last_check: Option<u64>,
+    pub error: Option<String>,
+}
+
+// ---------------------------------------------------------------------------
+// Lógica pura
+// ---------------------------------------------------------------------------
+
+pub fn parse_version(s: &str) -> Option<(u32, u32, u32)> {
+    let s = s.trim();
+    let s = s.strip_prefix('v').unwrap_or(s);
+    let core = s.split(['-', '+']).next()?;
+    let mut it = core.split('.');
+    let a = it.next()?.parse().ok()?;
+    let b = it.next()?.parse().ok()?;
+    let c = it.next()?.parse().ok()?;
+    it.next().is_none().then_some((a, b, c))
+}
+
+pub fn is_newer(latest: &str, current: &str) -> bool {
+    match (parse_version(latest), parse_version(current)) {
+        (Some(l), Some(c)) => l > c,
+        _ => false,
+    }
+}
+
+pub fn asset_name(kind: InstallKind, version: &str) -> Option<String> {
+    let v = version.trim().trim_start_matches('v');
+    match kind {
+        InstallKind::Deb => Some(format!("Display00_{v}_amd64.deb")),
+        InstallKind::Rpm => Some(format!("Display00-{v}-1.x86_64.rpm")),
+        InstallKind::AppImage => Some(format!("Display00_{v}_amd64.AppImage")),
+        InstallKind::Local => Some(format!("display00-{v}-linux-x86_64.tar.gz")),
+        InstallKind::Pacman | InstallKind::Nix | InstallKind::Dev => None,
+    }
+}
+
+/// Líneas `hash  fichero` (con `*` opcional de modo binario).
+pub fn parse_sums(text: &str) -> Vec<(String, String)> {
+    text.lines()
+        .filter_map(|l| {
+            let (hash, file) = l.trim().split_once(char::is_whitespace)?;
+            let file = file.trim_start().trim_start_matches('*');
+            (hash.len() == 64 && hash.bytes().all(|b| b.is_ascii_hexdigit()) && !file.is_empty())
+                .then(|| (file.to_string(), hash.to_ascii_lowercase()))
+        })
+        .collect()
+}
+
+/// Verifica la firma minisign de `sums`. `pubkey` es el contenido del fichero `.pub`
+/// (o solo su línea base64).
+pub fn verify_sums_signature(sums: &[u8], sig: &str, pubkey: &str) -> Result<(), String> {
+    let b64 = pubkey
+        .lines()
+        .map(str::trim)
+        .rfind(|l| !l.is_empty() && !l.starts_with("untrusted comment"))
+        .ok_or("clave pública vacía")?;
+    let pk = minisign_verify::PublicKey::from_base64(b64)
+        .map_err(|e| format!("clave pública no válida: {e}"))?;
+    let sig =
+        minisign_verify::Signature::decode(sig).map_err(|e| format!("firma no válida: {e}"))?;
+    pk.verify(sums, &sig, false)
+        .map_err(|e| format!("la firma no coincide: {e}"))
+}
+
+fn instructions_for(kind: InstallKind) -> Option<String> {
+    match kind {
+        InstallKind::Pacman => {
+            Some("Actualiza con tu gestor de AUR (yay -Syu) o recompila con makepkg".into())
+        }
+        InstallKind::Nix => Some("nix flake update / nixos-rebuild".into()),
+        InstallKind::Dev => Some("git pull y recompila".into()),
+        _ => None,
+    }
+}
+
+fn is_automatic(kind: InstallKind) -> bool {
+    matches!(
+        kind,
+        InstallKind::Deb | InstallKind::Rpm | InstallKind::AppImage | InstallKind::Local
+    ) && std::env::consts::ARCH == "x86_64"
+}
+
+fn build_status(
+    kind: InstallKind,
+    latest: Option<String>,
+    last_check: Option<u64>,
+    error: Option<String>,
+) -> UpdateStatus {
+    let available = latest.as_deref().is_some_and(|l| is_newer(l, CURRENT));
+    UpdateStatus {
+        current: CURRENT.into(),
+        available,
+        latest,
+        kind,
+        automatic: is_automatic(kind),
+        instructions: instructions_for(kind),
+        last_check,
+        error,
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Detección
+// ---------------------------------------------------------------------------
+
+fn home() -> PathBuf {
+    std::env::var_os("HOME")
+        .map(PathBuf::from)
+        .unwrap_or_default()
+}
+
+fn ok(cmd: &str, args: &[&str]) -> bool {
+    Command::new(cmd)
+        .args(args)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status()
+        .is_ok_and(|s| s.success())
+}
+
+/// Contenido del marcador `share/display00/install-kind`: `local` (install.sh con
+/// binarios) o `appimage` (install.sh --appimage). Solo `local` es una instalación
+/// actualizable con el tarball; un AppImage nunca debe recibirlo.
+pub fn marker_kind(text: &str) -> Option<InstallKind> {
+    match text.trim() {
+        "local" => Some(InstallKind::Local),
+        "appimage" => Some(InstallKind::AppImage),
+        _ => None,
+    }
+}
+
+/// Prefijo de una instalación `local` entre `candidates` (marcador `local`).
+fn local_prefix_in(
+    candidates: &[PathBuf],
+    user: &Path,
+    exe: &Path,
+    copy: &Path,
+) -> Option<PathBuf> {
+    candidates.iter().find_map(|p| {
+        let kind = std::fs::read_to_string(p.join("share/display00/install-kind"))
+            .ok()
+            .and_then(|t| marker_kind(&t));
+        (kind == Some(InstallKind::Local) && (exe.starts_with(p) || (p == user && exe == copy)))
+            .then(|| p.clone())
+    })
+}
+
+fn local_prefix() -> Option<PathBuf> {
+    let exe = std::env::current_exe().ok()?;
+    let user = home().join(".local");
+    local_prefix_in(
+        &[user.clone(), PathBuf::from("/usr/local")],
+        &user,
+        &exe,
+        &service::installed_binary(),
+    )
+}
+
+/// AppImage en uso: `$APPIMAGE`, o (para el daemon copiado) el que dejó anotado la app.
+fn appimage_path() -> Option<PathBuf> {
+    if let Some(p) = std::env::var_os("APPIMAGE").filter(|v| !v.is_empty()) {
+        return Some(PathBuf::from(p));
+    }
+    if std::env::current_exe().ok()? != service::installed_binary() {
+        return None;
+    }
+    let p = PathBuf::from(
+        std::fs::read_to_string(service::appimage_marker())
+            .ok()?
+            .trim(),
+    );
+    p.is_file().then_some(p)
+}
+
+pub fn detect_install_kind() -> InstallKind {
+    if appimage_path().is_some() {
+        return InstallKind::AppImage;
+    }
+    let Ok(exe) = std::env::current_exe() else {
+        return InstallKind::Dev;
+    };
+    if exe.starts_with("/nix/store") {
+        return InstallKind::Nix;
+    }
+    if local_prefix().is_some() {
+        return InstallKind::Local;
+    }
+    let e = exe.to_string_lossy();
+    if ok("dpkg", &["-S", &e]) {
+        InstallKind::Deb
+    } else if ok("rpm", &["-qf", &e]) {
+        InstallKind::Rpm
+    } else if ok("pacman", &["-Qo", &e]) {
+        InstallKind::Pacman
+    } else {
+        InstallKind::Dev
+    }
+}
+
+/// ¿La instalación `local` vive en `/usr/local` (requiere root)?
+pub fn local_is_system() -> bool {
+    local_prefix().is_some_and(|p| p == Path::new("/usr/local"))
+}
+
+fn is_root() -> bool {
+    use std::os::unix::fs::MetadataExt;
+    std::fs::metadata("/proc/self").is_ok_and(|m| m.uid() == 0)
+}
+
+// ---------------------------------------------------------------------------
+// Estado en disco (limita las consultas a una cada 6 h)
+// ---------------------------------------------------------------------------
+
+#[derive(Serialize, Deserialize, Default)]
+#[serde(rename_all = "camelCase", default)]
+struct State {
+    last_check: Option<u64>,
+    latest: Option<String>,
+}
+
+fn state_path() -> PathBuf {
+    std::env::var_os("XDG_STATE_HOME")
+        .filter(|v| !v.is_empty())
+        .map(PathBuf::from)
+        .unwrap_or_else(|| home().join(".local/state"))
+        .join("display00/update.json")
+}
+
+fn load_state() -> State {
+    std::fs::read_to_string(state_path())
+        .ok()
+        .and_then(|s| serde_json::from_str(&s).ok())
+        .unwrap_or_default()
+}
+
+fn save_state(s: &State) {
+    let p = state_path();
+    if let Some(d) = p.parent() {
+        let _ = std::fs::create_dir_all(d);
+    }
+    if let Ok(json) = serde_json::to_string_pretty(s) {
+        let _ = std::fs::write(p, json);
+    }
+}
+
+fn now() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs())
+}
+
+/// Estado según lo último consultado, sin red. `None` si nunca se ha consultado.
+pub fn cached() -> Option<UpdateStatus> {
+    let s = load_state();
+    s.last_check?;
+    Some(build_status(
+        detect_install_kind(),
+        s.latest,
+        s.last_check,
+        None,
+    ))
+}
+
+/// Consulta como mucho cada 6 h; entre medias devuelve lo guardado.
+pub fn check() -> Result<UpdateStatus, String> {
+    let s = load_state();
+    if s.last_check
+        .is_some_and(|t| now().saturating_sub(t) < CHECK_EVERY)
+        && let Some(c) = cached()
+    {
+        return Ok(c);
+    }
+    check_now()
+}
+
+/// Consulta a GitHub ahora mismo. Un fallo de red no es un `Err`: queda en `error`.
+pub fn check_now() -> Result<UpdateStatus, String> {
+    let kind = detect_install_kind();
+    match latest_release() {
+        Ok(rel) => {
+            let v = rel.version();
+            let t = now();
+            save_state(&State {
+                last_check: Some(t),
+                latest: Some(v.clone()),
+            });
+            Ok(build_status(kind, Some(v), Some(t), None))
+        }
+        Err(e) => {
+            let s = load_state();
+            Ok(build_status(kind, s.latest, s.last_check, Some(e)))
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Red
+// ---------------------------------------------------------------------------
+
+#[derive(Deserialize)]
+struct Asset {
+    name: String,
+    browser_download_url: String,
+}
+
+#[derive(Deserialize)]
+struct Release {
+    tag_name: String,
+    #[serde(default)]
+    assets: Vec<Asset>,
+}
+
+impl Release {
+    /// Versión canónica `X.Y.Z` (nunca texto libre del tag: acaba en rutas y nombres).
+    fn version(&self) -> String {
+        parse_version(&self.tag_name).map_or_else(String::new, |(a, b, c)| format!("{a}.{b}.{c}"))
+    }
+    fn url(&self, name: &str) -> Option<&str> {
+        self.assets
+            .iter()
+            .find(|a| a.name == name)
+            .map(|a| a.browser_download_url.as_str())
+    }
+}
+
+fn run_ok(mut c: Command) -> bool {
+    c.stdin(Stdio::null())
+        .stderr(Stdio::null())
+        .status()
+        .is_ok_and(|s| s.success())
+}
+
+fn http_get(url: &str) -> Result<Vec<u8>, String> {
+    let curl = Command::new("curl")
+        .args([
+            "-fsSL",
+            "--proto",
+            "=https",
+            "--max-time",
+            "30",
+            "-A",
+            "Display00-updater",
+            url,
+        ])
+        .stdin(Stdio::null())
+        .stderr(Stdio::null())
+        .output();
+    if let Ok(o) = curl
+        && o.status.success()
+    {
+        return Ok(o.stdout);
+    }
+    let wget = Command::new("wget")
+        .args(["-qO-", "-U", "Display00-updater", url])
+        .stdin(Stdio::null())
+        .stderr(Stdio::null())
+        .output();
+    match wget {
+        Ok(o) if o.status.success() => Ok(o.stdout),
+        _ => Err(format!(
+            "no se pudo descargar {url} (¿sin red o sin curl/wget?)"
+        )),
+    }
+}
+
+fn download(url: &str, dest: &Path) -> Result<(), String> {
+    let mut c = Command::new("curl");
+    c.args([
+        "-fsSL",
+        "--proto",
+        "=https",
+        "--max-time",
+        "900",
+        "-A",
+        "Display00-updater",
+        "-o",
+    ])
+    .arg(dest)
+    .arg(url);
+    if run_ok(c) {
+        return Ok(());
+    }
+    let mut w = Command::new("wget");
+    w.args(["-q", "-U", "Display00-updater", "-O"])
+        .arg(dest)
+        .arg(url);
+    if run_ok(w) {
+        Ok(())
+    } else {
+        Err(format!("no se pudo descargar {url}"))
+    }
+}
+
+fn latest_release() -> Result<Release, String> {
+    let body = http_get(&format!(
+        "https://api.github.com/repos/{REPO}/releases/latest"
+    ))?;
+    let rel: Release =
+        serde_json::from_slice(&body).map_err(|e| format!("respuesta de GitHub no válida: {e}"))?;
+    parse_version(&rel.tag_name).ok_or("etiqueta de versión no válida")?;
+    Ok(rel)
+}
+
+// ---------------------------------------------------------------------------
+// Instalación
+// ---------------------------------------------------------------------------
+
+fn sha256_file(p: &Path) -> Result<String, String> {
+    use std::io::Read;
+    let mut f = std::fs::File::open(p).map_err(|e| e.to_string())?;
+    let mut h = Sha256::new();
+    let mut buf = [0u8; 65536];
+    loop {
+        let n = f.read(&mut buf).map_err(|e| e.to_string())?;
+        if n == 0 {
+            break;
+        }
+        h.update(&buf[..n]);
+    }
+    Ok(h.finalize().iter().map(|b| format!("{b:02x}")).collect())
+}
+
+fn work_dir() -> PathBuf {
+    std::env::var_os("XDG_CACHE_HOME")
+        .filter(|v| !v.is_empty())
+        .map(PathBuf::from)
+        .unwrap_or_else(|| home().join(".cache"))
+        .join("display00/update")
+}
+
+/// Crea (vacío) un directorio solo accesible por el usuario actual.
+fn private_dir(dir: &Path) -> Result<PathBuf, String> {
+    use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
+    let _ = std::fs::remove_dir_all(dir);
+    std::fs::DirBuilder::new()
+        .recursive(true)
+        .mode(0o700)
+        .create(dir)
+        .map_err(|e| format!("no se pudo crear {}: {e}", dir.display()))?;
+    // `recursive` con modo ya existente en los padres: asegurar el directorio final y su padre.
+    for d in [dir, dir.parent().unwrap_or(dir)] {
+        let _ = std::fs::set_permissions(d, std::fs::Permissions::from_mode(0o700));
+    }
+    Ok(dir.to_path_buf())
+}
+
+fn run(mut c: Command, what: &str) -> Result<(), String> {
+    let out = c
+        .stdin(Stdio::null())
+        .output()
+        .map_err(|e| format!("{what}: {e}"))?;
+    if out.status.success() {
+        Ok(())
+    } else {
+        Err(format!(
+            "{what} falló: {}",
+            String::from_utf8_lossy(&out.stderr).trim()
+        ))
+    }
+}
+
+/// Ejecuta como root: directamente si ya lo somos, con `pkexec` si no. `None` si haría
+/// falta `pkexec` y no se permite (el daemon nunca pide contraseña).
+fn as_root(prog: &str, args: &[&str], prompt: bool) -> Option<Command> {
+    Some(if is_root() {
+        let mut c = Command::new(prog);
+        c.args(args).env("DEBIAN_FRONTEND", "noninteractive");
+        c
+    } else {
+        if !prompt {
+            return None;
+        }
+        let mut c = Command::new("pkexec");
+        c.arg(prog).args(args);
+        c
+    })
+}
+
+fn run_as_root(prog: &str, args: &[&str], prompt: bool) -> Result<(), String> {
+    let c = as_root(prog, args, prompt)
+        .ok_or("se necesitan permisos de administrador (actualiza desde la aplicación)")?;
+    run(c, prog)
+}
+
+fn install_package(kind: InstallKind, file: &Path, prompt: bool) -> Result<(), String> {
+    let f = file.to_string_lossy().into_owned();
+    if kind == InstallKind::Deb {
+        if service::which("apt-get").is_some()
+            && run_as_root("apt-get", &["install", "-y", &f], prompt).is_ok()
+        {
+            return Ok(());
+        }
+        return run_as_root("dpkg", &["-i", &f], prompt);
+    }
+    if service::which("dnf").is_some() {
+        run_as_root("dnf", &["install", "-y", &f], prompt)
+    } else if service::which("zypper").is_some() {
+        // El rpm no está firmado por GPG: su integridad ya la garantiza la firma minisign
+        // de SHA256SUMS + el sha256 comprobado antes.
+        run_as_root(
+            "zypper",
+            &["--non-interactive", "install", "--allow-unsigned-rpm", &f],
+            prompt,
+        )
+    } else {
+        run_as_root("rpm", &["-U", &f], prompt)
+    }
+}
+
+fn install_appimage(file: &Path) -> Result<(), String> {
+    use std::os::unix::fs::PermissionsExt;
+    let target = appimage_path().ok_or("no se conoce la ruta del AppImage")?;
+    let tmp = target.with_extension("AppImage.new");
+    std::fs::copy(file, &tmp).map_err(|e| format!("no se pudo copiar el AppImage: {e}"))?;
+    std::fs::set_permissions(&tmp, std::fs::Permissions::from_mode(0o755))
+        .map_err(|e| e.to_string())?;
+    std::fs::rename(&tmp, &target).map_err(|e| e.to_string())?;
+    // El daemon instalado es una copia: que la app nueva la refresque y lo reinicie.
+    let _ = Command::new(&target)
+        .arg("--install-daemon")
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn();
+    Ok(())
+}
+
+fn install_local(tarball: &Path, dir: &Path, prompt: bool) -> Result<(), String> {
+    let out = dir.join("extract");
+    let _ = std::fs::remove_dir_all(&out);
+    std::fs::create_dir_all(&out).map_err(|e| e.to_string())?;
+    let mut tar = Command::new("tar");
+    tar.arg("-xzf").arg(tarball).arg("-C").arg(&out);
+    run(tar, "tar")?;
+    let script = [out.join("install.sh")]
+        .into_iter()
+        .chain(
+            std::fs::read_dir(&out)
+                .into_iter()
+                .flatten()
+                .flatten()
+                .map(|e| e.path().join("install.sh")),
+        )
+        .find(|p| p.is_file())
+        .ok_or("el paquete no contiene install.sh")?;
+    let mut args = vec![script.to_string_lossy().into_owned()];
+    if local_is_system() {
+        args.push("--system".into());
+    }
+    args.extend(["--yes".into(), "--no-deps".into()]);
+    let refs: Vec<&str> = args.iter().map(String::as_str).collect();
+    // Con `--system` el propio script usa sudo; desde la app se prefiere pkexec.
+    if local_is_system() && !is_root() {
+        run_as_root("bash", &refs, prompt)
+    } else {
+        run(
+            {
+                let mut c = Command::new("bash");
+                c.args(&refs);
+                c
+            },
+            "install.sh",
+        )
+    }
+}
+
+/// Descarga, verifica (firma + sha256) e instala la última versión. `prompt`: permitir
+/// pedir permisos con `pkexec` (solo cuando lo inicia el usuario desde la interfaz).
+pub fn install(status: &UpdateStatus, prompt: bool) -> Result<(), String> {
+    let kind = status.kind;
+    if let Some(i) = instructions_for(kind) {
+        return Err(i);
+    }
+    if !is_automatic(kind) {
+        return Err("Este sistema no admite actualización automática".into());
+    }
+    let rel = latest_release()?;
+    let version = rel.version();
+    if version.is_empty() {
+        return Err("etiqueta de versión no válida".into());
+    }
+    if !is_newer(&version, CURRENT) {
+        return Ok(());
+    }
+    let name = asset_name(kind, &version).ok_or("tipo de instalación no actualizable")?;
+    let asset_url = rel
+        .url(&name)
+        .ok_or_else(|| format!("la versión {version} no incluye {name}"))?;
+    let sums_url = rel
+        .url("SHA256SUMS")
+        .ok_or("la versión no incluye SHA256SUMS")?;
+    let sig_url = rel
+        .url("SHA256SUMS.minisig")
+        .ok_or("versión sin firma, no se instala")?;
+
+    let dir = private_dir(&work_dir().join(&version))?;
+    let result = (|| {
+        let sums = http_get(sums_url)?;
+        let sig = String::from_utf8(http_get(sig_url)?).map_err(|_| "firma no válida")?;
+        verify_sums_signature(&sums, &sig, PUBKEY)?;
+        let expected = parse_sums(&String::from_utf8_lossy(&sums))
+            .into_iter()
+            .find(|(f, _)| *f == name)
+            .map(|(_, h)| h)
+            .ok_or_else(|| format!("{name} no figura en SHA256SUMS"))?;
+        let file = dir.join(&name);
+        download(asset_url, &file)?;
+        if sha256_file(&file)? != expected {
+            return Err("el sha256 de la descarga no coincide, no se instala".into());
+        }
+        match kind {
+            InstallKind::AppImage => install_appimage(&file),
+            InstallKind::Local => install_local(&file, &dir, prompt),
+            _ => install_package(kind, &file, prompt),
+        }
+    })();
+    // El AppImage nuevo ya está movido; el resto se limpia siempre.
+    let _ = std::fs::remove_dir_all(&dir);
+    result
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn versiones() {
+        assert_eq!(parse_version("v0.3.0"), Some((0, 3, 0)));
+        assert_eq!(parse_version("1.20.3"), Some((1, 20, 3)));
+        assert_eq!(parse_version("1.2"), None);
+        assert!(is_newer("v0.10.0", "0.9.9"));
+        assert!(!is_newer("0.3.0", "0.3.0"));
+        assert!(!is_newer("basura", "0.3.0"));
+    }
+
+    #[test]
+    fn nombres() {
+        assert_eq!(
+            asset_name(InstallKind::Rpm, "v0.3.1").as_deref(),
+            Some("Display00-0.3.1-1.x86_64.rpm")
+        );
+        assert_eq!(
+            asset_name(InstallKind::Local, "0.3.1").as_deref(),
+            Some("display00-0.3.1-linux-x86_64.tar.gz")
+        );
+        assert_eq!(asset_name(InstallKind::Nix, "0.3.1"), None);
+    }
+
+    #[test]
+    fn sumas() {
+        let h = "a".repeat(64);
+        let t = format!("{h}  x.deb\n{}  *y.rpm\nmal  z\n", "B".repeat(64));
+        let v = parse_sums(&t);
+        assert_eq!(v.len(), 2);
+        assert_eq!(v[0], ("x.deb".into(), h));
+        assert_eq!(v[1], ("y.rpm".into(), "b".repeat(64)));
+    }
+
+    #[test]
+    fn firma_invalida() {
+        assert!(verify_sums_signature(b"x", "no es firma", PUBKEY).is_err());
+    }
+
+    #[test]
+    fn version_del_tag_es_canonica() {
+        let r = Release {
+            tag_name: "v0.5.0-../../etc".into(),
+            assets: vec![],
+        };
+        assert_eq!(r.version(), "0.5.0");
+        let r = Release {
+            tag_name: "basura".into(),
+            assets: vec![],
+        };
+        assert_eq!(r.version(), "");
+    }
+
+    #[test]
+    fn marcador_appimage_no_es_local() {
+        assert_eq!(marker_kind("local\n"), Some(InstallKind::Local));
+        assert_eq!(marker_kind("appimage\n"), Some(InstallKind::AppImage));
+        assert_eq!(marker_kind("otro"), None);
+        let d = std::env::temp_dir().join(format!("d00-marker-{}", std::process::id()));
+        let p = d.join("share/display00");
+        std::fs::create_dir_all(&p).unwrap();
+        let exe = d.join("bin/display00");
+        let none = PathBuf::from("/nonexistent");
+        std::fs::write(p.join("install-kind"), "appimage\n").unwrap();
+        assert_eq!(
+            local_prefix_in(std::slice::from_ref(&d), &none, &exe, &none),
+            None
+        );
+        std::fs::write(p.join("install-kind"), "local\n").unwrap();
+        assert_eq!(
+            local_prefix_in(std::slice::from_ref(&d), &none, &exe, &none),
+            Some(d.clone())
+        );
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn clave_embebida_valida() {
+        assert!(minisign_verify::PublicKey::from_base64(PUBKEY.lines().nth(1).unwrap()).is_ok());
+    }
+}

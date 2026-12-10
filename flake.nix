@@ -11,7 +11,7 @@
       mkPackage = pkgs:
         pkgs.rustPlatform.buildRustPackage (finalAttrs: {
           pname = "display00";
-          version = "0.3.0";
+          version = "0.4.0";
           src = self;
 
           cargoLock.lockFile = ./Cargo.lock;
@@ -119,6 +119,8 @@
       # module below with `hyprlandInclude = true`, or add
       #   source = ~/.config/hypr/monitors.conf
       # to your Hyprland config yourself.
+      # Enabling the module (programs.display00.enable = true) starts display00d with every
+      # graphical session (wantedBy graphical-session.target). Updates come via `nix flake update`.
       nixosModules.default = { config, lib, pkgs, ... }:
         let cfg = config.programs.display00; in {
           options.programs.display00 = {

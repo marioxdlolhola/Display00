@@ -30,16 +30,22 @@ import {
   getMonitors,
   getSettings,
   restorePreviousConfig,
+  updateStatus,
   setAutoConfigure,
   takeover,
   previewConfig,
   revertApply,
 } from "./lib/api";
 import { isNoHyprland, restoreSummary, takeoverSummary } from "./lib/conflicts";
+import { showUpdatePill } from "./lib/updates";
 import { arrange } from "./lib/layout";
 import { settle } from "./lib/snap";
 import { systemInfo } from "./lib/api";
-import { isInternal, logicalSize, type ConfigPreview, type Monitor, type SystemInfo } from "./lib/types";
+import { isInternal, logicalSize, type ConfigPreview, type Monitor, type SystemInfo, type UpdateStatus } from "./lib/types";
+import { WhatsNew } from "./components/WhatsNew";
+import { markSeen, parseChangelog, whatsNewToShow, type ChangelogEntry } from "./lib/changelog";
+import changelogMd from "../CHANGELOG.md?raw";
+import pkg from "../package.json";
 import "./App.css";
 
 /** Campos que el usuario puede editar (para saber si hay cambios). */
@@ -84,16 +90,27 @@ export default function App() {
   const [showSettings, setShowSettings] = useState(false);
   const [sysInfo, setSysInfo] = useState<SystemInfo | null>(null);
   const [autoOn, setAutoOn] = useState<boolean | null>(null);
+  const [upd, setUpd] = useState<UpdateStatus | null>(null);
+  const [autoUpdate, setAutoUpdate] = useState(true);
   const [autoDlg, setAutoDlg] = useState<"enable" | "disable" | "restore" | null>(null);
   const [onboarded, setOnboarded] = useState(false);
   const [retrying, setRetrying] = useState(false);
   const [includeDismissed, setIncludeDismissed] = useState(false);
+  const changelog = useMemo(() => parseChangelog(changelogMd), []);
+  const [whatsNew, setWhatsNew] = useState<ChangelogEntry[] | null>(null);
+  const whatsNewChecked = useRef(false);
   const refreshSys = useCallback(() => {
     systemInfo().then(setSysInfo);
   }, []);
   useEffect(refreshSys, [refreshSys]);
   useEffect(() => {
-    getSettings().then((s) => setAutoOn(s.autoConfigure)).catch(() => {});
+    getSettings()
+      .then((s) => {
+        setAutoOn(s.autoConfigure);
+        if (typeof s.autoUpdate === "boolean") setAutoUpdate(s.autoUpdate);
+      })
+      .catch(() => {});
+    updateStatus().then(setUpd); // sin red; si falta el comando, queda oculto
   }, []);
 
   const flash = useCallback(
@@ -324,7 +341,20 @@ export default function App() {
   // Atajos de teclado. `act` siempre apunta a las funciones del último render.
   const act = useRef({ apply: () => {}, discard: () => {}, undo: () => {}, nudge: (_dx: number, _dy: number) => {} });
   const showOnboarding = !!sysInfo?.firstRun && !onboarded && sysInfo.hyprlandRunning !== false;
-  const modalOpen = showSettings || autoDlg !== null || showOnboarding || !!preview || showKeys || pending !== null;
+  const modalOpen = showSettings || autoDlg !== null || showOnboarding || !!preview || showKeys || pending !== null || !!whatsNew;
+  // Novedades tras actualizar: una sola vez por arranque, sin solaparse con otros modales.
+  useEffect(() => {
+    if (!sysInfo || whatsNewChecked.current) return;
+    if (sysInfo.firstRun) {
+      whatsNewChecked.current = true;
+      markSeen(localStorage, pkg.version);
+      return;
+    }
+    if (modalOpen) return;
+    whatsNewChecked.current = true;
+    const e = whatsNewToShow(localStorage, changelog, pkg.version, false);
+    if (e.length > 0) setWhatsNew(e);
+  }, [sysInfo, modalOpen, changelog]);
   act.current = {
     apply: () => void (dirty && !busy && apply()),
     discard: () => void (dirty && !busy && discard()),
@@ -408,6 +438,15 @@ export default function App() {
         </nav>
 
         <div className="actions">
+          {showUpdatePill(upd, autoUpdate) && (
+            <button
+              className="update-pill"
+              onClick={() => setShowSettings(true)}
+              title="Ver en Ajustes"
+            >
+              Nueva versión v{upd!.latest!.replace(/^v/, "")} disponible
+            </button>
+          )}
           {autoOn !== null && (
             <button
               className={`auto-btn ${autoOn ? "on" : ""}`}
@@ -524,6 +563,17 @@ export default function App() {
         </div>
       )}
 
+      {whatsNew && (
+        <WhatsNew
+          mode="update"
+          entries={whatsNew}
+          onClose={() => {
+            markSeen(localStorage, pkg.version);
+            setWhatsNew(null);
+          }}
+        />
+      )}
+
       {showKeys && <ShortcutsDialog onClose={() => setShowKeys(false)} />}
 
       {showSettings && (
@@ -532,6 +582,12 @@ export default function App() {
           autoOn={autoOn}
           onRequestAuto={requestAuto}
           onRestore={() => setAutoDlg("restore")}
+          update={upd}
+          onUpdate={setUpd}
+          autoUpdate={autoUpdate}
+          onAutoUpdate={setAutoUpdate}
+          onToast={flash}
+          changelog={changelog}
         />
       )}
 

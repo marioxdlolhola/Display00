@@ -213,3 +213,24 @@ button.auto-btn .auto-state {
 button.auto-btn.on { border-color: var(--accent); color: var(--accent); background: var(--accent-soft); }
 button.auto-btn.on .auto-state { background: var(--accent); color: var(--accent-fg); }
 @media (max-width: 1000px) { button.auto-btn span:not(.auto-state) { display: none; } }
+
+/* Actualizaciones */
+.update-pill {
+  border-color: var(--accent); color: var(--accent); background: var(--accent-soft);
+  font-size: var(--fs-sm); font-weight: 600; white-space: nowrap;
+}
+@media (max-width: 1000px) { .update-pill { max-width: 150px; overflow: hidden; text-overflow: ellipsis; } }
+.upd-actions { display: flex; gap: 8px; flex-wrap: wrap; }
+.upd-actions button { display: inline-flex; align-items: center; gap: 8px; }
+.upd-note { color: var(--muted); font-size: var(--fs-sm); }
+.upd-instructions {
+  margin: 0; padding: 10px 12px; border-radius: 8px; background: var(--accent-soft);
+  font-family: var(--font-mono); font-size: var(--fs-xs); white-space: pre-wrap; user-select: text; overflow-wrap: anywhere;
+}
+.toggle.disabled { opacity: .6; cursor: not-allowed; }
+.spinner {
+  width: 12px; height: 12px; border-radius: 50%; border: 2px solid currentColor; border-top-color: transparent;
+  animation: upd-spin .7s linear infinite;
+}
+@keyframes upd-spin { to { transform: rotate(360deg); } }
+@media (prefers-reduced-motion: reduce) { .spinner { animation-duration: 2s; } }

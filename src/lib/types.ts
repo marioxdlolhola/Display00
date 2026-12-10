@@ -52,6 +52,21 @@ export interface Settings {
   autoConfigure: boolean;
   lockOnLidClose: boolean;
   lockCommand: string;
+  autoUpdate: boolean;
+}
+
+export type UpdateKind = "deb" | "rpm" | "appImage" | "local" | "pacman" | "nix" | "dev";
+
+export interface UpdateStatus {
+  current: string;
+  latest: string | null;
+  available: boolean;
+  kind: UpdateKind;
+  automatic: boolean;
+  instructions: string | null;
+  /** Segundos Unix de la última comprobación. */
+  lastCheck: number | null;
+  error: string | null;
 }
 
 export interface KnownMonitor {

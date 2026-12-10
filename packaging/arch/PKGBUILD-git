@@ -1,6 +1,6 @@
 # Maintainer: marioxdlolhola
 pkgname=display00-git
-pkgver=0.3.0.r0.g0000000
+pkgver=0.4.0.r0.g0000000
 pkgrel=1
 pkgdesc='Display settings manager for Hyprland (GUI + monitor/lid daemon)'
 arch=('x86_64' 'aarch64')
@@ -13,6 +13,7 @@ makedepends=('git' 'rust' 'cargo' 'nodejs' 'pnpm')
 optdepends=('hyprland: the compositor this app manages'
             'hyprlock: lock screen used by lid mode')
 source=("git+$url.git")
+install=display00.install
 sha256sums=('SKIP')
 
 pkgver() {

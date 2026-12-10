@@ -100,7 +100,7 @@ Para hacerlo permanente, copia `/usr/share/applications/display00.desktop` a `~/
 - Error de FUSE (`dlopen(): error loading libfuse.so.2`): instala FUSE 2 (`libfuse2` en Debian/Ubuntu, `fuse2` en Arch, `fuse` en Fedora), o ejecuta:
 
   ```sh
-  ./Display00_0.3.0_amd64.AppImage --appimage-extract-and-run
+  ./Display00_0.4.0_amd64.AppImage --appimage-extract-and-run
   ```
 
 - Comprueba el permiso de ejecución: `chmod +x Display00_*.AppImage`.
@@ -123,6 +123,18 @@ El daemon espera a Hyprland si todavía no está en marcha y se reconecta si Hyp
 ## Un monitor se configura mal al conectarlo
 
 Display00 recuerda lo último que **confirmaste** para ese monitor. Para empezar de cero, en **Ajustes → Monitores recordados** pulsa **Olvidar**. También puedes desactivar la autoconfiguración en Ajustes → Automatización. Los datos están en `~/.config/display00/monitors.json`.
+
+## Las actualizaciones automáticas no funcionan
+
+Solo se instalan versiones firmadas; una release sin firma válida se ignora. Comprueba el interruptor **Ajustes → Actualizaciones** y, con `.deb`/`.rpm`, el temporizador:
+
+```sh
+systemctl status display00-update.timer
+sudo systemctl start display00-update.service   # forzar una comprobación
+journalctl -u display00-update.service -n 50 --no-pager
+```
+
+Con AppImage e `install.sh` el propio servicio se actualiza: mira `journalctl --user -u display00d -f`. Detalles en [INSTALL.md](INSTALL.md#actualizaciones-automáticas).
 
 ## Reportar errores
 

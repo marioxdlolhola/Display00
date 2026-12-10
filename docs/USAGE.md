@@ -104,6 +104,15 @@ La primera vez, la memoria se inicializa con la configuración actual y la de `m
 
 En **Ajustes → Monitores recordados** puedes ver lo guardado de cada monitor y pulsar **Olvidar**: la próxima vez que se conecte se tratará como nuevo.
 
+## Servicio siempre activo
+
+`display00d` se habilita al instalar y funciona aunque la app esté cerrada (ver [INSTALL.md](INSTALL.md#servicio-siempre-activo)). Además de lo descrito arriba, aprende también los cambios de monitores hechos fuera de Display00 (con `hyprctl`, otra herramienta o a mano) una vez que llevan unos segundos estables, y vuelve a aplicar tu configuración tras `hyprctl reload`. Mantiene el archivo de monitores al día para que al iniciar sesión ya salga bien.
+
+```sh
+systemctl --user status display00d
+journalctl --user -u display00d -f
+```
+
 ## Modo tapa
 
 Se activa en la pantalla **interna** (tarjeta "Tapa del portátil" → **Apagar al cerrar la tapa**). La app activa el servicio `display00d` y mientras está activo **bloquea la acción de tapa de logind**, así que cerrar la tapa nunca suspende el equipo.
@@ -130,6 +139,8 @@ Por HDMI, los modos que coinciden con un formato de televisión (1080p a 60/120 
 
 - **Apariencia → Tema**: claro, oscuro o "Sistema" (sigue al escritorio). También con el botón de la barra superior.
 - **Automatización**: autoconfiguración (Display00 gestiona tus pantallas) y configuración de los monitores al conectarlos.
+- **Actualizaciones**: versión instalada, **Buscar actualizaciones**, **Instalar ahora** y el interruptor **Actualizar automáticamente** ([cómo funciona](INSTALL.md#actualizaciones-automáticas)). Cuando hay una versión nueva que no se instala sola, aparece un aviso en la barra.
+- **Novedades**: tras actualizar a una versión nueva, Display00 muestra una ventana con lo que cambió. Puedes volver a verla en cualquier momento desde Ajustes → Acerca de / Sistema → **Novedades**.
 - **Restaurar configuración anterior**: devuelve tus reglas de monitor originales (ver [arriba](#restaurar-la-configuración-anterior)).
 - **Monitores recordados**: lo que Display00 sabe de cada monitor.
-- **Acerca de / Sistema**: versión, versión de Hyprland, tipo de configuración (Lua o clásica), archivo de monitores y estado del servicio.
+- **Acerca de / Sistema**: versión (con acceso a **Novedades**), versión de Hyprland, tipo de configuración (Lua o clásica), archivo de monitores y estado del servicio.

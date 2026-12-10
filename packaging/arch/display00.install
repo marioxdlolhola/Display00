@@ -1,0 +1,29 @@
+_display00_users() {
+  command -v loginctl >/dev/null 2>&1 || return 0
+  loginctl list-users --no-legend 2>/dev/null | while read -r uid user _; do
+    [ -n "$uid" ] && [ -n "$user" ] || continue
+    [ "$uid" -ge 1000 ] 2>/dev/null || continue
+    systemctl --user -M "$user@" "$1" display00d.service >/dev/null 2>&1 \
+      || runuser -u "$user" -- env XDG_RUNTIME_DIR="/run/user/$uid" \
+        systemctl --user "$1" display00d.service >/dev/null 2>&1 \
+      || true
+  done
+}
+
+post_install() {
+  systemctl --global enable display00d.service >/dev/null 2>&1 || true
+  [ -d /run/systemd/system ] && _display00_users start
+  return 0
+}
+
+post_upgrade() {
+  systemctl --global enable display00d.service >/dev/null 2>&1 || true
+  [ -d /run/systemd/system ] && _display00_users try-restart
+  return 0
+}
+
+pre_remove() {
+  systemctl --global disable display00d.service >/dev/null 2>&1 || true
+  [ -d /run/systemd/system ] && _display00_users stop
+  return 0
+}

@@ -1,0 +1,50 @@
+import type { UpdateKind, UpdateStatus } from "./types";
+
+export const KIND_LABEL: Record<UpdateKind, string> = {
+  deb: "Paquete .deb",
+  rpm: "Paquete .rpm",
+  appImage: "AppImage",
+  local: "Instalación local",
+  pacman: "AUR-pacman",
+  nix: "Nix",
+  dev: "Compilado desde el código",
+};
+
+export const kindLabel = (k: UpdateKind) => KIND_LABEL[k] ?? k;
+
+/** Tipos cuyas actualizaciones las gestiona el gestor de paquetes (no se puede alternar ni instalar desde aquí). */
+export const isManualKind = (k: UpdateKind) => k === "pacman" || k === "nix" || k === "dev";
+
+/** "hace 2 h" a partir de segundos Unix. */
+export function relativeTime(ts: number | null, nowMs: number = Date.now()): string {
+  if (ts == null) return "nunca";
+  const s = Math.max(0, Math.floor(nowMs / 1000 - ts));
+  if (s < 60) return "hace un momento";
+  const m = Math.floor(s / 60);
+  if (m < 60) return `hace ${m} min`;
+  const h = Math.floor(m / 60);
+  if (h < 24) return `hace ${h} h`;
+  const d = Math.floor(h / 24);
+  return d === 1 ? "hace 1 día" : `hace ${d} días`;
+}
+
+/** Explicación bajo el interruptor de actualización automática. */
+export function autoExplanation(kind: UpdateKind): string {
+  switch (kind) {
+    case "deb":
+    case "rpm":
+      return "El sistema instala las nuevas versiones cada pocas horas.";
+    case "pacman":
+    case "nix":
+      return "Las actualizaciones se gestionan desde el gestor de paquetes.";
+    case "dev":
+      return "Es una compilación de desarrollo: no se actualiza sola.";
+    default:
+      return "Display00 se actualiza solo en segundo plano.";
+  }
+}
+
+/** ¿Hay que avisar al usuario en la barra superior? */
+export function showUpdatePill(s: UpdateStatus | null, autoUpdate: boolean): boolean {
+  return !!s && s.available && !!s.latest && (!s.automatic || !autoUpdate);
+}

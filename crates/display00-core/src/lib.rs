@@ -10,5 +10,6 @@ pub mod profiles;
 pub mod service;
 pub mod settings;
 pub mod takeover;
+pub mod update;
 
 pub use monitor::Monitor;

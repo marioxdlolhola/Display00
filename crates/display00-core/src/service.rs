@@ -32,6 +32,11 @@ pub fn installed_binary() -> PathBuf {
     home().join(".local/share/display00").join(BIN)
 }
 
+/// Ruta del AppImage del que se copió el daemon instalado.
+pub fn appimage_marker() -> PathBuf {
+    installed_binary().with_file_name("appimage-path")
+}
+
 fn unit_path() -> PathBuf {
     config_home().join("systemd/user").join(UNIT)
 }
@@ -256,6 +261,10 @@ fn install_binary(source: &Path) -> Result<(PathBuf, bool), String> {
     }
     let bin = installed_binary();
     std::fs::create_dir_all(bin.parent().unwrap()).map_err(|e| e.to_string())?;
+    // El daemon no hereda `$APPIMAGE`: se recuerda de qué AppImage viene para actualizarlo.
+    if let Some(app) = std::env::var_os("APPIMAGE").filter(|v| !v.is_empty()) {
+        let _ = write_if_changed(&appimage_marker(), &app.to_string_lossy());
+    }
     let new_bytes =
         std::fs::read(source).map_err(|e| format!("No se pudo leer {}: {e}", source.display()))?;
     if std::fs::read(&bin).is_ok_and(|old| old == new_bytes) {
@@ -367,7 +376,7 @@ pub fn enable(source_binary: Option<&Path>) -> Result<(), String> {
     }
 }
 
-/// Para y desactiva el daemon. Antes de parar, el daemon no restaura nada: si la tapa
+/// Para y desactiva el daemon (solo para desinstalar). Antes de parar, el daemon no restaura nada: si la tapa
 /// está cerrada con el externo activo, el usuario sigue con el externo como único.
 pub fn disable() -> Result<(), String> {
     match mode() {
@@ -392,16 +401,22 @@ pub fn disable() -> Result<(), String> {
     Ok(())
 }
 
-/// Arranca o para el daemon según los ajustes (lo necesita cualquier función activa).
+/// Asegura que el daemon está instalado, activado y en marcha (siempre: en reposo apenas
+/// consume). Idempotente: si ya está todo al día no reinicia nada.
 pub fn sync(
-    settings: &crate::settings::Settings,
+    _settings: &crate::settings::Settings,
     source_binary: Option<&Path>,
 ) -> Result<(), String> {
-    if settings.needs_daemon() {
-        enable(source_binary)
-    } else {
-        disable()
+    enable(source_binary)
+}
+
+/// Lo llama la app en cada arranque (AppImage, primera ejecución...).
+pub fn ensure_running() -> Result<(), String> {
+    let bin = find_daemon().ok();
+    if bin.is_none() && !is_managed() {
+        return Err(find_daemon().unwrap_err());
     }
+    enable(bin.as_deref())
 }
 
 #[cfg(test)]

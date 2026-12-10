@@ -1,9 +1,12 @@
 import { useEffect, useRef, useState } from "react";
-import { forgetMonitor, knownMonitors, systemInfo } from "../lib/api";
+import { checkUpdates, forgetMonitor, getSettings, installUpdate, knownMonitors, saveSettings, systemInfo } from "../lib/api";
+import { autoExplanation, isManualKind, kindLabel, relativeTime } from "../lib/updates";
 import pkg from "../../package.json";
-import type { KnownMonitor, SystemInfo } from "../lib/types";
+import type { KnownMonitor, SystemInfo, UpdateStatus } from "../lib/types";
 import "./dialogs.css";
 import { IconAuto, IconMonitor, IconMoon, IconSun } from "./icons";
+import { WhatsNew } from "./WhatsNew";
+import type { ChangelogEntry } from "../lib/changelog";
 import { useDialog } from "../lib/useDialog";
 import { THEME_LABEL, type Theme, useTheme } from "../lib/theme";
 
@@ -13,6 +16,12 @@ interface Props {
   autoOn: boolean | null;
   onRequestAuto: (enable: boolean) => void;
   onRestore: () => void;
+  update: UpdateStatus | null;
+  onUpdate: (s: UpdateStatus) => void;
+  autoUpdate: boolean;
+  onAutoUpdate: (v: boolean) => void;
+  onToast: (msg: string, kind?: "ok" | "error") => void;
+  changelog: ChangelogEntry[];
 }
 
 const IconClose = () => (
@@ -91,11 +100,117 @@ function MemoryItem({ k, onForget }: { k: KnownMonitor; onForget: () => void }) 
   );
 }
 
-export function SettingsDialog({ onClose, autoOn, onRequestAuto, onRestore }: Props) {
+function UpdatesSection({ update, onUpdate, autoUpdate, onAutoUpdate, onToast }: Omit<Props, "onClose" | "autoOn" | "onRequestAuto" | "onRestore" | "changelog">) {
+  const [checking, setChecking] = useState(false);
+  const [installing, setInstalling] = useState(false);
+  const [err, setErr] = useState<string | null>(null);
+
+  if (!update) return null;
+  const manual = isManualKind(update.kind);
+  const pkgKind = update.kind === "deb" || update.kind === "rpm";
+
+  const check = async () => {
+    setChecking(true);
+    setErr(null);
+    try {
+      onUpdate(await checkUpdates());
+    } catch (e) {
+      setErr(String(e));
+    } finally {
+      setChecking(false);
+    }
+  };
+
+  const install = async () => {
+    setInstalling(true);
+    setErr(null);
+    try {
+      await installUpdate();
+      const v = update.latest?.replace(/^v/, "") ?? "";
+      onToast(`Actualizado a v${v}. Reinicia Display00 para usar la nueva versión`);
+      onUpdate({ ...update, available: false, current: v || update.current });
+    } catch (e) {
+      setErr(String(e));
+    } finally {
+      setInstalling(false);
+    }
+  };
+
+  const toggleAuto = async (v: boolean) => {
+    onAutoUpdate(v);
+    try {
+      const s = await getSettings();
+      await saveSettings({ ...s, autoUpdate: v });
+    } catch (e) {
+      onAutoUpdate(!v);
+      setErr(String(e));
+    }
+  };
+
+  return (
+    <section className="dlg-section" id="updates-section">
+      <div className="dlg-section-head">
+        <h3>Actualizaciones</h3>
+        {update.available && <span className="dlg-count">Nueva versión disponible</span>}
+      </div>
+      <div className="dlg-card">
+        <dl className="about-list">
+          <dt>Versión actual</dt>
+          <dd>v{update.current.replace(/^v/, "")}</dd>
+          <dt>Instalación</dt>
+          <dd>{kindLabel(update.kind)}</dd>
+          <dt>Última versión</dt>
+          <dd>
+            {update.latest ? `v${update.latest.replace(/^v/, "")}` : "desconocida"}
+            {" · "}
+            comprobado {relativeTime(update.lastCheck)}
+          </dd>
+        </dl>
+        <label className={`toggle ${manual ? "disabled" : ""}`}>
+          <span className="toggle-text">
+            <strong>Actualizar automáticamente</strong>
+            <small>{autoExplanation(update.kind)}</small>
+          </span>
+          <input
+            type="checkbox"
+            checked={manual ? false : autoUpdate}
+            disabled={manual}
+            onChange={(e) => toggleAuto(e.target.checked)}
+          />
+          <span className="toggle-track" />
+        </label>
+        {manual && update.instructions && <pre className="upd-instructions">{update.instructions}</pre>}
+        <div className="upd-actions">
+          <button onClick={check} disabled={checking || installing} aria-busy={checking}>
+            {checking && <span className="spinner" aria-hidden="true" />}
+            {checking ? "Buscando…" : "Buscar actualizaciones"}
+          </button>
+          {update.available && !manual && (
+            <button className="primary" onClick={install} disabled={installing || checking} aria-busy={installing}>
+              {installing && <span className="spinner" aria-hidden="true" />}
+              {installing ? "Instalando…" : "Instalar ahora"}
+            </button>
+          )}
+        </div>
+        {update.available && !manual && pkgKind && (
+          <small className="upd-note">El sistema te pedirá la contraseña de administrador para instalar.</small>
+        )}
+        {(err || update.error) && (
+          <p className="dlg-error" role="alert">
+            {err ?? update.error}
+          </p>
+        )}
+      </div>
+    </section>
+  );
+}
+
+export function SettingsDialog({ onClose, autoOn, onRequestAuto, onRestore, changelog, ...upd }: Props) {
   const [theme, setTheme] = useTheme();
   const [known, setKnown] = useState<KnownMonitor[]>([]);
   const [sys, setSys] = useState<SystemInfo | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const [showChangelog, setShowChangelog] = useState(false);
 
   const load = () => {
     systemInfo().then(setSys);
@@ -200,6 +315,8 @@ export function SettingsDialog({ onClose, autoOn, onRequestAuto, onRestore }: Pr
             </div>
           </section>
 
+          <UpdatesSection {...upd} />
+
           <section className="dlg-section">
             <div className="dlg-section-head">
               <h3>Monitores recordados</h3>
@@ -230,7 +347,11 @@ export function SettingsDialog({ onClose, autoOn, onRequestAuto, onRestore }: Pr
             <div className="dlg-card">
               <dl className="about-list">
                 <dt>Display00</dt>
-                <dd>v{pkg.version}</dd>
+                <dd>
+                  v{pkg.version}
+                  {" · "}
+                  <button className="ghost" onClick={() => setShowChangelog(true)}>Novedades</button>
+                </dd>
                 {sys && (
                   <>
                     <dt>Hyprland</dt>
@@ -271,6 +392,7 @@ export function SettingsDialog({ onClose, autoOn, onRequestAuto, onRestore }: Pr
           </button>
         </div>
       </div>
+      {showChangelog && <WhatsNew mode="history" entries={changelog} onClose={() => setShowChangelog(false)} />}
     </div>
   );
 }

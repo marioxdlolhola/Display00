@@ -84,6 +84,7 @@ Los paquetes los genera Tauri (`bundle.targets`: deb, rpm, appimage) con `pnpm t
 
 ### Proceso de release
 
+0. Añade a `CHANGELOG.md` una sección `## [X.Y.Z] - YYYY-MM-DD` (con `### Novedades`, `### Mejoras`, `### Correcciones`) antes de etiquetar: es lo que ve el usuario en la ventana "Novedades" y el cuerpo de la release; el workflow falla si falta. Las versiones suben de parche (0.4.1, 0.4.2…).
 1. Sube la versión en todos estos sitios: `src-tauri/tauri.conf.json` (`version`), `package.json`, `Cargo.toml` (`[workspace.package] version`; `src-tauri/Cargo.toml` también tiene versión propia) y `version` en `flake.nix`. Actualiza también `pkgver` en `packaging/arch/PKGBUILD`.
 2. Commit y etiqueta:
 
@@ -91,6 +92,15 @@ Los paquetes los genera Tauri (`bundle.targets`: deb, rpm, appimage) con `pnpm t
    git tag vX.Y.Z && git push origin main vX.Y.Z
    ```
 
-3. `release.yml` (al empujar una etiqueta `v*`, en `ubuntu-22.04`) construye y publica en GitHub Releases: `Display00_X.Y.Z_amd64.deb`, `Display00-X.Y.Z-1.x86_64.rpm`, `Display00_X.Y.Z_amd64.AppImage`, `display00-X.Y.Z-linux-x86_64.tar.gz` y `SHA256SUMS`, con notas generadas automáticamente.
+3. `release.yml` (al empujar una etiqueta `v*`, en `ubuntu-22.04`) construye y publica en GitHub Releases: `Display00_X.Y.Z_amd64.deb`, `Display00-X.Y.Z-1.x86_64.rpm`, `Display00_X.Y.Z_amd64.AppImage`, `display00-X.Y.Z-linux-x86_64.tar.gz`, `SHA256SUMS` y `SHA256SUMS.minisig` (firma minisign de `SHA256SUMS`), con las notas tomadas de la sección de `CHANGELOG.md` de esa versión. La firma usa el secreto `MINISIGN_SECRET_KEY` de GitHub Actions.
 4. **Nix**: la primera vez, `pnpmDeps.hash` en `flake.nix` es `lib.fakeHash`. Ejecuta `nix build`, copia el hash `got: sha256-...` al flake y haz commit; genera también `flake.lock` con `nix flake lock`.
 5. **AUR**: en `packaging/arch`, ejecuta `updpkgsums` para sustituir `SKIP` por el sha256 del tarball de la etiqueta, prueba con `makepkg -si`, y publica `PKGBUILD` (`display00`) y, renombrado a `PKGBUILD`, `PKGBUILD-git` (`display00-git`) con `.SRCINFO` (`makepkg --printsrcinfo > .SRCINFO`).
+
+### Firma de las releases
+
+Los clientes (`display00-update.service` y el servicio `display00d` en AppImage/`install.sh`) solo instalan una versión si `SHA256SUMS.minisig` verifica contra la clave pública embebida, que es `packaging/minisign.pub`. Las releases sin firma no se instalan nunca.
+
+- El secreto **`MINISIGN_SECRET_KEY`** (Settings → Secrets and variables → Actions) contiene la clave privada; `release.yml` firma `SHA256SUMS` con ella.
+- La **clave privada vive fuera del repositorio**: guarda una copia de seguridad en un lugar seguro y no la subas nunca.
+- **Si se pierde** (o se compromete), hay que generar un par nuevo, publicar la nueva clave pública en `packaging/minisign.pub` y actualizar el secreto. Los clientes antiguos **no podrán actualizarse solos**: tendrán que reinstalar a mano la versión que incluya la clave nueva.
+- Verificación manual de una descarga: ver [INSTALL.md](INSTALL.md#verificar-la-descarga).

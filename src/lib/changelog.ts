@@ -1,0 +1,93 @@
+// Lectura del CHANGELOG.md y lógica de "Novedades". Sin dependencias de React.
+export interface ChangelogSection {
+  title: "Novedades" | "Mejoras" | "Correcciones" | string;
+  items: string[];
+}
+export interface ChangelogEntry {
+  version: string;
+  date: string | null;
+  sections: ChangelogSection[];
+}
+
+export const LAST_SEEN_KEY = "display00.lastSeenVersion";
+
+const VERSION_RE = /^##\s+\[?v?(\d+\.\d+\.\d+)\]?(?:\s+-\s+(\S+))?\s*$/;
+
+export function parseChangelog(md: string): ChangelogEntry[] {
+  const entries: ChangelogEntry[] = [];
+  let entry: ChangelogEntry | null = null;
+  let section: ChangelogSection | null = null;
+  let last: string[] | null = null;
+  for (const raw of String(md ?? "").split(/\r?\n/)) {
+    const line = raw.trimEnd();
+    const v = VERSION_RE.exec(line);
+    if (v) {
+      entry = { version: v[1], date: v[2] ?? null, sections: [] };
+      entries.push(entry);
+      section = null;
+      last = null;
+    } else if (/^##\s/.test(line)) {
+      entry = null; // otra sección de nivel 2 (p. ej. [Sin publicar])
+      section = null;
+    } else if (entry && /^###\s+/.test(line)) {
+      section = { title: line.replace(/^###\s+/, "").trim(), items: [] };
+      entry.sections.push(section);
+      last = null;
+    } else if (entry && section) {
+      const b = /^\s*[-*]\s+(.*\S)\s*$/.exec(line);
+      if (b) {
+        section.items.push(b[1]);
+        last = section.items;
+      } else if (last && /^\s+\S/.test(line)) {
+        last[last.length - 1] += " " + line.trim(); // continuación de un punto
+      } else {
+        last = null;
+      }
+    }
+  }
+  return entries
+    .map((e) => ({ ...e, sections: e.sections.filter((s) => s.items.length > 0) }))
+    .sort((a, b) => compareVersions(b.version, a.version));
+}
+
+function parts(v: string): number[] {
+  const m = /^v?(\d+)(?:\.(\d+))?(?:\.(\d+))?/.exec(String(v ?? "").trim());
+  return m ? [Number(m[1]), Number(m[2] ?? 0), Number(m[3] ?? 0)] : [0, 0, 0];
+}
+
+export function compareVersions(a: string, b: string): number {
+  const pa = parts(a);
+  const pb = parts(b);
+  for (let i = 0; i < 3; i++) if (pa[i] !== pb[i]) return pa[i] < pb[i] ? -1 : 1;
+  return 0;
+}
+
+export function entriesSince(entries: ChangelogEntry[], lastSeen: string | null, current: string): ChangelogEntry[] {
+  if (!lastSeen) return [];
+  return entries.filter((e) => compareVersions(e.version, lastSeen) > 0 && compareVersions(e.version, current) <= 0);
+}
+
+type Store = Pick<Storage, "getItem" | "setItem">;
+
+export function markSeen(storage: Store, current: string): void {
+  try {
+    storage.setItem(LAST_SEEN_KEY, current);
+  } catch {
+    /* almacenamiento no disponible */
+  }
+}
+
+/** Entradas a mostrar al arrancar. El llamador debe llamar a markSeen al cerrar. */
+export function whatsNewToShow(storage: Store, entries: ChangelogEntry[], current: string, _firstRun: boolean): ChangelogEntry[] {
+  let stored: string | null = null;
+  try {
+    stored = storage.getItem(LAST_SEEN_KEY);
+  } catch {
+    return [];
+  }
+  if (!stored) {
+    markSeen(storage, current); // instalación nueva: lo cubre el asistente
+    return [];
+  }
+  return compareVersions(stored, current) < 0 ? entriesSince(entries, stored, current) : [];
+}

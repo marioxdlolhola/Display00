@@ -2,6 +2,7 @@ mod watch;
 
 use display00_core::ipc::{Flavor, Hyprland};
 use display00_core::settings::Settings;
+use display00_core::update::{self, UpdateStatus};
 use display00_core::{Monitor, config, lid, profiles, service, takeover};
 use serde::Serialize;
 use std::sync::Mutex;
@@ -88,7 +89,7 @@ async fn lid_status() -> Result<LidStatus, String> {
 fn store_settings(settings: &Settings) -> Result<(), String> {
     settings.save()?;
     let bin = service::find_daemon().ok();
-    if bin.is_none() && settings.needs_daemon() && !service::is_managed() {
+    if bin.is_none() && !service::is_managed() {
         return Err(service::find_daemon().unwrap_err());
     }
     service::sync(settings, bin.as_deref())
@@ -315,6 +316,7 @@ fn save_settings(settings: Settings) -> Result<Settings, String> {
     let mut current = Settings::load();
     current.lock_on_lid_close = settings.lock_on_lid_close;
     current.lock_command = settings.lock_command;
+    current.auto_update = settings.auto_update;
     current.save()?;
     Ok(current)
 }
@@ -351,6 +353,7 @@ async fn apply_monitors(
     // Sin salidas virtuales (no son reales y no hay que reescribirlas al revertir).
     let previous = physical_monitors_of(&hypr)?;
     config::apply(&hypr, &monitors)?;
+    profiles::mark_pending(true);
 
     let id = {
         let mut p = state.lock().unwrap();
@@ -371,6 +374,7 @@ async fn apply_monitors(
         }
         if let Some(prev) = p.previous.take() {
             p.applied = None;
+            profiles::mark_pending(false);
             let r = hyprland().and_then(|h| config::apply(&h, &prev));
             let _ = app.emit("apply-reverted", r.err());
         }
@@ -390,6 +394,7 @@ async fn confirm_apply(state: State<'_, PendingState>) -> Result<String, String>
         p.previous = None;
         p.applied.take()
     };
+    profiles::mark_pending(false);
     let monitors = applied.ok_or("No hay cambios pendientes de confirmar")?;
     // Recordar esta configuración para este conjunto de monitores.
     let mut db = profiles::Db::load().unwrap_or_default();
@@ -408,10 +413,40 @@ async fn revert_apply(state: State<'_, PendingState>) -> Result<(), String> {
         p.applied = None;
         p.previous.take()
     };
+    profiles::mark_pending(false);
     match prev {
         Some(prev) => config::apply(&hyprland()?, &prev),
         None => Ok(()),
     }
+}
+
+/// Estado de las actualizaciones según lo último consultado (solo consulta la red si
+/// nunca se ha comprobado).
+#[tauri::command]
+async fn update_status() -> Result<UpdateStatus, String> {
+    match update::cached() {
+        Some(s) => Ok(s),
+        None => update::check(),
+    }
+}
+
+/// Fuerza una consulta a GitHub.
+#[tauri::command]
+async fn check_updates() -> Result<UpdateStatus, String> {
+    update::check_now()
+}
+
+/// Instala la actualización (Deb/Rpm piden permisos con pkexec).
+#[tauri::command]
+async fn install_update() -> Result<(), String> {
+    let status = update::check_now()?;
+    if let Some(e) = status.error.clone() {
+        return Err(e);
+    }
+    if !status.available {
+        return Ok(());
+    }
+    update::install(&status, true)
 }
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
@@ -420,6 +455,12 @@ pub fn run() {
         .manage(PendingState::default())
         .setup(|app| {
             watch::spawn(app.handle().clone());
+            // El daemon siempre debe estar activo (AppImage, primera ejecución...).
+            std::thread::spawn(|| {
+                if let Err(e) = service::ensure_running() {
+                    eprintln!("Display00: no se pudo asegurar el daemon: {e}");
+                }
+            });
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
@@ -441,7 +482,10 @@ pub fn run() {
             takeover,
             restore_previous_config,
             auto_plan,
-            complete_onboarding
+            complete_onboarding,
+            update_status,
+            check_updates,
+            install_update
         ])
         .run(tauri::generate_context!())
         .expect("error al iniciar Display00");

@@ -1,6 +1,6 @@
 # Maintainer: marioxdlolhola
 pkgname=display00
-pkgver=0.3.0
+pkgver=0.4.0
 pkgrel=1
 pkgdesc='Display settings manager for Hyprland (GUI + monitor/lid daemon)'
 arch=('x86_64' 'aarch64')
@@ -11,6 +11,7 @@ makedepends=('rust' 'cargo' 'nodejs' 'pnpm')
 optdepends=('hyprland: the compositor this app manages'
             'hyprlock: lock screen used by lid mode')
 source=("$pkgname-$pkgver.tar.gz::$url/archive/refs/tags/v$pkgver.tar.gz")
+install=display00.install
 sha256sums=('SKIP') # run `updpkgsums` after tagging
 
 prepare() {

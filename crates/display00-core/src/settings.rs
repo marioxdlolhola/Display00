@@ -24,6 +24,8 @@ pub struct Settings {
     pub lock_on_lid_close: bool,
     /// Comando de bloqueo (se ejecuta con `sh -c`).
     pub lock_command: String,
+    /// Actualizarse automáticamente a las versiones nuevas.
+    pub auto_update: bool,
 }
 
 impl Default for Settings {
@@ -33,6 +35,7 @@ impl Default for Settings {
             auto_configure: true,
             lock_on_lid_close: true,
             lock_command: "loginctl lock-session".into(),
+            auto_update: true,
         }
     }
 }
@@ -51,9 +54,9 @@ impl Settings {
         path().exists()
     }
 
-    /// ¿Hace falta el daemon?
+    /// El daemon siempre está activo (en reposo es casi gratis si no hay nada que hacer).
     pub fn needs_daemon(&self) -> bool {
-        self.lid_mode || self.auto_configure
+        true
     }
 
     /// Lee los ajustes. Solo se vuelve a leer y parsear el fichero si ha cambiado

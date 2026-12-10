@@ -597,7 +597,7 @@ dependencies = [
 
 [[package]]
 name = "display00"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "display00-core",
  "serde",
@@ -608,17 +608,20 @@ dependencies = [
 
 [[package]]
 name = "display00-core"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
+ "minisign-verify",
  "serde",
  "serde_json",
+ "sha2",
 ]
 
 [[package]]
 name = "display00d"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "display00-core",
+ "serde_json",
 ]
 
 [[package]]
@@ -1828,6 +1831,12 @@ name = "mime"
 version = "0.3.18"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "d5848f5a9e8117cf94f2f90faac24a87ff81600ff8628c1e3deaab572e76bfa1"
+
+[[package]]
+name = "minisign-verify"
+version = "0.3.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "34459fb1d7aa331b83fbf264269d5e59f77744162d13f2b265c6035edc8d5a25"
 
 [[package]]
 name = "miniz_oxide"

@@ -14,6 +14,7 @@
 
 use std::collections::BTreeMap;
 use std::path::PathBuf;
+use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
 
@@ -367,6 +368,30 @@ pub fn plan(db: &mut Db, monitors: &[Monitor], previous: Option<&[String]>) -> P
     }
 }
 
+/// Igualdad de configuración con las mismas tolerancias que [`same`] (refresco ±0,5 Hz:
+/// HDMI da 119,98 Hz para un 120 pedido; escala ±0,01).
+pub fn conf_close(a: &MonitorConf, b: &MonitorConf) -> bool {
+    a.width == b.width
+        && a.height == b.height
+        && (a.refresh - b.refresh).abs() < 0.5
+        && (a.scale - b.scale).abs() < 0.01
+        && a.transform == b.transform
+        && a.vrr == b.vrr
+}
+
+/// Igualdad de disposición con tolerancias (no con `==` sobre floats).
+pub fn placement_close(a: &Placement, b: &Placement) -> bool {
+    a.enabled == b.enabled
+        && (!a.enabled
+            || (a.x == b.x && a.y == b.y && a.mirror == b.mirror && conf_close(&a.conf, &b.conf)))
+}
+
+pub fn profile_close(a: &BTreeMap<String, Placement>, b: &BTreeMap<String, Placement>) -> bool {
+    a.len() == b.len()
+        && a.iter()
+            .all(|(id, p)| b.get(id).is_some_and(|q| placement_close(p, q)))
+}
+
 /// ¿Coincide el estado actual con el deseado? (para no reconfigurar sin necesidad)
 pub fn same(a: &Monitor, b: &Monitor) -> bool {
     a.disabled == b.disabled
@@ -531,6 +556,39 @@ mod tests {
         assert_eq!(ids, vec!["Same @DP-1", "Same @DP-2"]);
     }
 
+    fn learned(db: &Db, ms: &[Monitor]) -> bool {
+        let mut probe = Db::default();
+        probe.remember(ms);
+        let k = key(&physical(ms));
+        profile_close(&probe.profiles[&k], &db.profiles[&k])
+    }
+
+    #[test]
+    fn aprender_usa_tolerancias_de_refresco() {
+        let mut db = Db::default();
+        let ext = mon("HDMI-A-1", "Ext", 1920, 1080, 120.0, 1920, FAST);
+        db.remember(&[laptop(0), ext.clone()]);
+        // HDMI informa 119,98 Hz para un 120 pedido: no es un cambio.
+        let mut live = ext.clone();
+        live.refresh_rate = 119.98;
+        assert!(learned(&db, &[laptop(0), live.clone()]));
+        // Modeline 60 -> ~59,72 en vivo: igual.
+        let mut db2 = Db::default();
+        db2.remember(&[laptop(0)]);
+        let mut l = laptop(0);
+        l.refresh_rate = 59.72;
+        assert!(learned(&db2, &[l]));
+        // Un cambio real (144 Hz, posición, escala) sí difiere.
+        live.refresh_rate = 144.0;
+        assert!(!learned(&db, &[laptop(0), live]));
+        let mut moved = ext.clone();
+        moved.x = 2000;
+        assert!(!learned(&db, &[laptop(0), moved]));
+        let mut scaled = ext;
+        scaled.scale = 1.5;
+        assert!(!learned(&db, &[laptop(0), scaled]));
+    }
+
     #[test]
     fn ignora_salidas_virtuales() {
         let h = mon("HEADLESS-1", "", 1920, 1080, 60.0, 0, &[]);
@@ -538,12 +596,52 @@ mod tests {
     }
 }
 
-/// Aplicador para el daemon: actúa solo cuando cambia el conjunto de monitores
-/// conectados, así nunca pisa lo que el usuario esté probando desde la app.
+/// Marca de "cambio de la app pendiente de confirmar": el daemon no aprende mientras exista.
+fn pending_marker() -> PathBuf {
+    std::env::var_os("XDG_RUNTIME_DIR")
+        .filter(|v| !v.is_empty())
+        .map(PathBuf::from)
+        .unwrap_or_else(std::env::temp_dir)
+        .join("display00-pending")
+}
+
+/// La app avisa de que hay (o ya no hay) un cambio pendiente de confirmar.
+pub fn mark_pending(on: bool) {
+    if on {
+        let _ = std::fs::write(pending_marker(), b"1");
+    } else {
+        let _ = std::fs::remove_file(pending_marker());
+    }
+}
+
+fn pending_active() -> bool {
+    std::fs::metadata(pending_marker())
+        .and_then(|m| m.modified())
+        .is_ok_and(|t| t.elapsed().is_ok_and(|e| e < Duration::from_secs(30)))
+}
+
+/// Tiempo que un estado distinto del recordado debe mantenerse para aprenderlo.
+const LEARN_AFTER: Duration = Duration::from_secs(5);
+/// Margen tras aplicar algo o recargar Hyprland, antes de fiarse del estado en vivo.
+const SETTLE: Duration = Duration::from_secs(4);
+/// Margen tras abrir o cerrar la tapa (periodo de gracia del modo tapa incluido).
+const LID_SETTLE: Duration = Duration::from_secs(12);
+/// Agrupa escrituras del fichero de monitores.
+const SYNC_DEBOUNCE: Duration = Duration::from_secs(3);
+
+/// Aplicador para el daemon: actúa cuando cambia el conjunto de monitores conectados
+/// (restaura o compone) y, con el conjunto estable, aprende los cambios hechos fuera de
+/// Display00. Nunca pisa lo que el usuario esté probando desde la app.
 #[derive(Default)]
 pub struct AutoConfig {
     last: Option<Vec<String>>,
     unmirrored: Vec<String>,
+    settle_until: Option<Instant>,
+    /// Estado en vivo distinto del recordado: (desde cuándo, huella).
+    diverged: Option<(Instant, String)>,
+    /// Disposición pendiente de volcar al fichero de monitores.
+    sync_pending: Option<(Instant, Vec<Monitor>)>,
+    lid_closed: Option<bool>,
 }
 
 impl AutoConfig {
@@ -551,6 +649,146 @@ impl AutoConfig {
     /// (el modo tapa los volverá a duplicar al abrirla).
     pub fn take_unmirrored(&mut self) -> Vec<String> {
         std::mem::take(&mut self.unmirrored)
+    }
+
+    /// Hyprland ha recargado su configuración (las reglas en vivo se pierden): en el
+    /// siguiente `tick` se reaplica el perfil recordado si el estado difiere.
+    pub fn config_reloaded(&mut self) {
+        self.last = None;
+        self.diverged = None;
+        self.settle_until = Some(Instant::now() + SETTLE);
+    }
+
+    /// Estado de la tapa en cada ciclo. Un cambio abre un margen en el que no se aprende
+    /// (el modo tapa está moviendo pantallas); con la tapa cerrada tampoco se aprende.
+    pub fn note_lid(&mut self, closed: bool) {
+        if self.lid_closed != Some(closed) {
+            self.hold();
+        }
+        self.lid_closed = Some(closed);
+    }
+
+    /// No aprender durante un rato (transiciones del modo tapa en curso).
+    pub fn hold(&mut self) {
+        self.diverged = None;
+        self.settle_until = Some(Instant::now() + LID_SETTLE);
+    }
+
+    /// ¿Conviene volver a llamar a `tick` pronto? (hay algo en espera)
+    pub fn busy(&self) -> bool {
+        self.diverged.is_some() || self.sync_pending.is_some()
+    }
+
+    fn settle(&mut self) {
+        self.diverged = None;
+        self.settle_until = Some(Instant::now() + SETTLE);
+    }
+
+    /// Vuelca al fichero de monitores (solo si su include está activo), con debounce.
+    fn queue_sync(&mut self, monitors: &[Monitor]) {
+        self.sync_pending = Some((Instant::now(), monitors.to_vec()));
+    }
+
+    fn flush_sync(&mut self) {
+        let due = self
+            .sync_pending
+            .as_ref()
+            .is_some_and(|(t, _)| t.elapsed() >= SYNC_DEBOUNCE);
+        if !due {
+            return;
+        }
+        let Some((_, monitors)) = self.sync_pending.take() else {
+            return;
+        };
+        if !config::include_status().included {
+            return;
+        }
+        let path = config::target_file();
+        let lua = path.extension().is_some_and(|e| e == "lua");
+        let existing = std::fs::read_to_string(&path).unwrap_or_default();
+        if config::render_file(&monitors, &existing, lua) == existing {
+            return;
+        }
+        match config::save(&monitors) {
+            Ok(_) => clamshell::log("fichero de monitores actualizado"),
+            Err(e) => clamshell::log(&format!("error al guardar el fichero de monitores: {e}")),
+        }
+    }
+
+    /// Con el conjunto de monitores estable: aprende cambios hechos desde fuera.
+    fn learn(&mut self, monitors: &[Monitor], skip_internal: bool) {
+        self.flush_sync();
+        let settled = self.settle_until.is_none_or(|t| Instant::now() >= t);
+        let phys = physical(monitors);
+        let transient = phys
+            .iter()
+            .any(|(_, m)| !m.disabled && (m.width == 0 || m.height == 0));
+        if skip_internal
+            || self.lid_closed == Some(true)
+            || !settled
+            || transient
+            || pending_active()
+        {
+            self.diverged = None;
+            return;
+        }
+        let Some(mut db) = Db::load() else { return };
+        let mut probe = Db {
+            monitors: db.monitors.clone(),
+            ..Db::default()
+        };
+        probe.remember(monitors);
+        let k = key(&phys);
+        let live = probe.profiles.get(&k);
+        let unchanged = match (live, db.profiles.get(&k)) {
+            (Some(l), Some(old)) => profile_close(l, old),
+            (None, None) => true,
+            _ => false,
+        };
+        if unchanged {
+            self.diverged = None;
+            return;
+        }
+        let fp = serde_json::to_string(&live).unwrap_or_default();
+        match &self.diverged {
+            Some((since, f)) if *f == fp => {
+                if since.elapsed() >= LEARN_AFTER {
+                    let old = db.monitors.clone();
+                    db.remember(monitors);
+                    // Lo que solo difiere por redondeo del refresco (119,98 vs 120) conserva
+                    // el valor recordado: no se reescribe ni se reaplica.
+                    for (id, conf) in db.monitors.iter_mut() {
+                        if let Some(o) = old.get(id).filter(|o| conf_close(o, conf)) {
+                            *conf = o.clone();
+                        }
+                    }
+                    if let Some(profile) = db.profiles.get_mut(&k) {
+                        for (id, pl) in profile.iter_mut() {
+                            if let Some(o) = old.get(id).filter(|o| conf_close(o, &pl.conf)) {
+                                pl.conf = o.clone();
+                            }
+                        }
+                    }
+                    if db.save().is_ok() {
+                        clamshell::log(&format!("configuración aprendida: {k}"));
+                        // Al fichero, con el refresco recordado (120, no 119,98).
+                        let mut out = monitors.to_vec();
+                        for (id, m) in &phys {
+                            if let (Some(c), Some(o)) = (
+                                db.monitors.get(id),
+                                out.iter_mut().find(|o| o.name == m.name),
+                            ) && conf_close(c, &MonitorConf::of(o))
+                            {
+                                o.refresh_rate = c.refresh;
+                            }
+                        }
+                        self.queue_sync(&out);
+                    }
+                    self.diverged = None;
+                }
+            }
+            _ => self.diverged = Some((Instant::now(), fp)),
+        }
     }
 
     /// `skip_internal`: no tocar la pantalla interna (la gestiona el modo tapa).
@@ -564,6 +802,7 @@ impl AutoConfig {
         let mut ids: Vec<String> = phys.iter().map(|(id, _)| id.clone()).collect();
         ids.sort_unstable();
         if self.last.as_ref() == Some(&ids) {
+            self.learn(&monitors, skip_internal);
             return Ok(false);
         }
         if ids.is_empty() {
@@ -635,6 +874,10 @@ impl AutoConfig {
             config::apply_partial(hypr, &to_apply)?;
         }
         db.save()?;
+        self.settle();
+        if !skip_internal {
+            self.queue_sync(&plan.desired);
+        }
         Ok(!to_apply.is_empty())
     }
 }

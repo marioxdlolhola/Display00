@@ -1,22 +1,24 @@
 # Instalación
 
-Todos los paquetes se publican en la página de [Releases](https://github.com/marioxdlolhola/Display00/releases/latest). Los nombres de archivo de la versión 0.3.0 son:
+Todos los paquetes se publican en la página de [Releases](https://github.com/marioxdlolhola/Display00/releases/latest). Los nombres de archivo de la versión 0.4.0 son:
 
 | Archivo | Para |
 |---|---|
-| `Display00_0.3.0_amd64.deb` | Debian, Ubuntu y derivadas |
-| `Display00-0.3.0-1.x86_64.rpm` | Fedora, openSUSE |
-| `Display00_0.3.0_amd64.AppImage` | cualquier distro x86_64 |
-| `display00-0.3.0-linux-x86_64.tar.gz` | binarios + unidad systemd + `.desktop` + iconos |
+| `Display00_0.4.0_amd64.deb` | Debian, Ubuntu y derivadas |
+| `Display00-0.4.0-1.x86_64.rpm` | Fedora, openSUSE |
+| `Display00_0.4.0_amd64.AppImage` | cualquier distro x86_64 |
+| `display00-0.4.0-linux-x86_64.tar.gz` | binarios + unidad systemd + `.desktop` + iconos |
 | `SHA256SUMS` | sumas de verificación de todo lo anterior |
+| `SHA256SUMS.minisig` | firma minisign de `SHA256SUMS` |
 
-> En versiones posteriores el número cambia en el nombre del archivo. Los comandos usan `releases/latest/download/<archivo>`; sustituye `0.3.0` por la versión actual.
+> En versiones posteriores el número cambia en el nombre del archivo. Los comandos usan `releases/latest/download/<archivo>`; sustituye `0.4.0` por la versión actual.
 
 Requisitos comunes: Hyprland (Lua 0.55+ o `hyprland.conf` clásico), `webkit2gtk-4.1` y GTK 3. Los paquetes `.deb` y `.rpm` ya los declaran como dependencias.
 
 ## Índice
 
 - [Verificar la descarga](#verificar-la-descarga)
+- [Servicio siempre activo](#servicio-siempre-activo)
 - [Debian, Ubuntu, Kali, Pop!_OS, Mint (.deb)](#debian-ubuntu-kali-pop_os-mint-deb)
 - [Fedora y openSUSE (.rpm)](#fedora-y-opensuse-rpm)
 - [Arch, Manjaro, EndeavourOS](#arch-manjaro-endeavouros)
@@ -27,6 +29,7 @@ Requisitos comunes: Hyprland (Lua 0.55+ o `hyprland.conf` clásico), `webkit2gtk
 - [Sin systemd (Void, Artix, Gentoo)](#sin-systemd-void-artix-gentoo)
 - [Después de instalar](#después-de-instalar)
 - [Actualizar](#actualizar)
+- [Actualizaciones automáticas](#actualizaciones-automáticas)
 - [Desinstalar](#desinstalar)
 
 ## Verificar la descarga
@@ -40,25 +43,67 @@ sha256sum --ignore-missing -c SHA256SUMS
 
 Debe mostrar `OK` junto al archivo descargado.
 
+Para comprobar además que la release es auténtica, verifica la firma de `SHA256SUMS` con [minisign](https://jedisct1.github.io/minisign/). La clave pública está en `packaging/minisign.pub` del repositorio:
+
+```
+untrusted comment: minisign public key 355583E95D3236CD
+RWTNNjJd6YNVNRdXLAtV1NS4krsMJI2RZLLsVlIlsKxDc6ozSHrV0YdF
+```
+
+```sh
+wget https://github.com/marioxdlolhola/Display00/releases/latest/download/SHA256SUMS.minisig
+minisign -Vm SHA256SUMS -P RWTNNjJd6YNVNRdXLAtV1NS4krsMJI2RZLLsVlIlsKxDc6ozSHrV0YdF
+sha256sum -c --ignore-missing SHA256SUMS
+```
+
+`minisign` debe indicar que la firma y el comentario son correctos; después, `sha256sum` debe mostrar `OK` para tu archivo.
+
+## Servicio siempre activo
+
+El servicio de usuario `display00d` debe estar activo siempre, aunque no abras la app. Cómo queda según la instalación:
+
+| Instalación | Qué ocurre |
+|---|---|
+| `.deb` / `.rpm` / AUR | el paquete lo habilita para **todos los usuarios** (`systemctl --global enable display00d`) y lo inicia ya en las sesiones abiertas |
+| `install.sh` | se habilita para tu usuario; con `--system`, de forma global |
+| AppImage | la app instala y arranca el servicio al abrirla por primera vez |
+| NixOS / Home Manager | lo hace el módulo |
+
+Qué hace el servicio:
+
+- Al conectar una pantalla aplica la mejor configuración: la recordada o, si es nueva, su máxima resolución y frecuencia.
+- Recuerda por monitor y por combinación de monitores posición, resolución, frecuencia, escala, rotación, VRR y duplicado.
+- Aprende también los cambios hechos fuera de Display00, una vez que llevan unos segundos estables.
+- Vuelve a aplicar tu configuración tras `hyprctl reload`.
+- Mantiene actualizado el archivo de monitores, para que al iniciar sesión ya salga bien.
+- Gestiona el modo tapa y consume casi nada en reposo.
+
+Comprobarlo:
+
+```sh
+systemctl --user status display00d
+journalctl --user -u display00d -f
+```
+
 ## Debian, Ubuntu, Kali, Pop!_OS, Mint (.deb)
 
 Compatible con Debian 12+ y Ubuntu 22.04+ (el paquete se compila en Ubuntu 22.04, glibc 2.35).
 
 ```sh
-wget https://github.com/marioxdlolhola/Display00/releases/latest/download/Display00_0.3.0_amd64.deb
+wget https://github.com/marioxdlolhola/Display00/releases/latest/download/Display00_0.4.0_amd64.deb
 wget https://github.com/marioxdlolhola/Display00/releases/latest/download/SHA256SUMS
 sha256sum --ignore-missing -c SHA256SUMS
-sudo apt install ./Display00_0.3.0_amd64.deb
+sudo apt install ./Display00_0.4.0_amd64.deb
 ```
 
-`apt` resuelve `libwebkit2gtk-4.1-0` y `libgtk-3-0`. Instala `/usr/bin/display00`, `/usr/bin/display00d` y la unidad `/usr/lib/systemd/user/display00d.service` (no queda activada: la activa la app o tú, ver [Después de instalar](#después-de-instalar)).
+`apt` resuelve `libwebkit2gtk-4.1-0` y `libgtk-3-0`. Instala `/usr/bin/display00`, `/usr/bin/display00d` y la unidad `/usr/lib/systemd/user/display00d.service`, que el paquete habilita para todos los usuarios (ver [Servicio siempre activo](#servicio-siempre-activo)).
 
 Después: `display00`
 
 ## Fedora y openSUSE (.rpm)
 
 ```sh
-wget https://github.com/marioxdlolhola/Display00/releases/latest/download/Display00-0.3.0-1.x86_64.rpm
+wget https://github.com/marioxdlolhola/Display00/releases/latest/download/Display00-0.4.0-1.x86_64.rpm
 wget https://github.com/marioxdlolhola/Display00/releases/latest/download/SHA256SUMS
 sha256sum --ignore-missing -c SHA256SUMS
 ```
@@ -66,13 +111,13 @@ sha256sum --ignore-missing -c SHA256SUMS
 Fedora:
 
 ```sh
-sudo dnf install ./Display00-0.3.0-1.x86_64.rpm
+sudo dnf install ./Display00-0.4.0-1.x86_64.rpm
 ```
 
 openSUSE (el paquete no está firmado):
 
 ```sh
-sudo zypper install --allow-unsigned-rpm ./Display00-0.3.0-1.x86_64.rpm
+sudo zypper install --allow-unsigned-rpm ./Display00-0.4.0-1.x86_64.rpm
 ```
 
 Dependencias declaradas: `webkit2gtk4.1` y `gtk3`. Instala `/usr/bin/display00`.
@@ -90,7 +135,7 @@ cd Display00/packaging/arch
 makepkg -si
 ```
 
-Este `PKGBUILD` descarga el tarball de la etiqueta `v0.3.0` de GitHub (necesita que esa etiqueta exista) y compila con `rust`, `nodejs` y `pnpm`. Para compilar la rama principal, usa `PKGBUILD-git`:
+Este `PKGBUILD` descarga el tarball de la etiqueta `v0.4.0` de GitHub (necesita que esa etiqueta exista) y compila con `rust`, `nodejs` y `pnpm`. Para compilar la rama principal, usa `PKGBUILD-git`:
 
 ```sh
 cp PKGBUILD-git PKGBUILD   # en una carpeta de trabajo limpia
@@ -140,7 +185,7 @@ nix run github:marioxdlolhola/Display00
 }
 ```
 
-Instala el paquete y crea el servicio de usuario `display00d` (arranca con `graphical-session.target`). Opciones: `programs.display00.enable` y `programs.display00.package`.
+Instala el paquete y crea y habilita el servicio de usuario `display00d` (arranca con `graphical-session.target`). Opciones: `programs.display00.enable` y `programs.display00.package`.
 
 ### Home Manager
 
@@ -162,22 +207,22 @@ Con Nix, `display00` queda en el `PATH` del perfil o del sistema (al instalar el
 ## Cualquier distro: AppImage
 
 ```sh
-wget https://github.com/marioxdlolhola/Display00/releases/latest/download/Display00_0.3.0_amd64.AppImage
-chmod +x Display00_0.3.0_amd64.AppImage
-./Display00_0.3.0_amd64.AppImage
+wget https://github.com/marioxdlolhola/Display00/releases/latest/download/Display00_0.4.0_amd64.AppImage
+chmod +x Display00_0.4.0_amd64.AppImage
+./Display00_0.4.0_amd64.AppImage
 ```
 
 - Las AppImage necesitan **FUSE 2** (`libfuse2` en Debian/Ubuntu, `fuse2` en Arch, `fuse` en Fedora). Sin FUSE, ejecuta con:
 
   ```sh
-  ./Display00_0.3.0_amd64.AppImage --appimage-extract-and-run
+  ./Display00_0.4.0_amd64.AppImage --appimage-extract-and-run
   ```
 
 - La AppImage incluye `display00d`. Al activar una función que lo necesita, la app lo **copia a `~/.local/share/display00/display00d`** y crea la unidad de usuario (o el autoarranque XDG) apuntando a esa copia, para que no dependa de la ubicación del AppImage.
 - No se integra en el menú de aplicaciones por sí sola. Para tener el comando `display00`, entrada de menú e icono, usa el `install.sh` (desde un clon del repositorio):
 
   ```sh
-  ./scripts/install.sh --appimage /ruta/Display00_0.3.0_amd64.AppImage
+  ./scripts/install.sh --appimage /ruta/Display00_0.4.0_amd64.AppImage
   ```
 
   Lo instala como `~/.local/bin/display00` (con `.desktop` e icono); `--uninstall` lo elimina. Alternativa manual, solo el comando:
@@ -191,9 +236,9 @@ Después: `display00` (asegúrate de que `~/.local/bin` está en el `PATH`).
 ## Cualquier distro: tar.gz
 
 ```sh
-wget https://github.com/marioxdlolhola/Display00/releases/latest/download/display00-0.3.0-linux-x86_64.tar.gz
-tar xzf display00-0.3.0-linux-x86_64.tar.gz
-cd display00-0.3.0-linux-x86_64
+wget https://github.com/marioxdlolhola/Display00/releases/latest/download/display00-0.4.0-linux-x86_64.tar.gz
+tar xzf display00-0.4.0-linux-x86_64.tar.gz
+cd display00-0.4.0-linux-x86_64
 ```
 
 Contiene `display00`, `display00d`, `display00d.service`, `display00.desktop`, `icons/`, `install.sh`, `LICENSE` y `README.md`. Instalación manual en `~/.local`:
@@ -299,7 +344,7 @@ Si tu configuración ya tiene reglas `monitor=` o `hl.monitor`, colócala **ante
 
 ### Activar el servicio
 
-La app activa `display00d` sola al encender el **modo tapa** o la **autoconfiguración** (Ajustes; viene activada por defecto). Para hacerlo a mano:
+Normalmente no hay que hacer nada: el servicio ya queda habilitado al instalar (ver [Servicio siempre activo](#servicio-siempre-activo)) y la app lo activa si no lo estuviera. Para hacerlo a mano:
 
 ```sh
 systemctl --user enable --now display00d
@@ -316,10 +361,33 @@ Si instalaste con el flake de NixOS o Home Manager, el servicio ya viene definid
 | `.deb` / `.rpm` | descarga la nueva versión e instálala igual (`sudo apt install ./nuevo.deb`, `sudo dnf install ./nuevo.rpm`) |
 | AUR / makepkg | `yay -Syu` o repite `git pull && makepkg -si` en `packaging/arch` |
 | Nix | `nix flake update display00` y reconstruye |
-| AppImage | descarga el nuevo archivo; la app reemplaza la copia de `~/.local/share/display00/display00d` si cambió |
+| AppImage | se actualiza sola (ver [Actualizaciones automáticas](#actualizaciones-automáticas)); a mano, descarga el nuevo archivo: la app reemplaza la copia de `~/.local/share/display00/display00d` si cambió |
 | `install.sh` | `git pull && ./scripts/install.sh` |
 
-Tras actualizar, reinicia el servicio: `systemctl --user restart display00d`.
+Los paquetes `.deb`/`.rpm`, el AppImage y `install.sh` también se actualizan solos (ver [Actualizaciones automáticas](#actualizaciones-automáticas)). Tras actualizar a mano, reinicia el servicio: `systemctl --user restart display00d`.
+
+## Actualizaciones automáticas
+
+Cada versión publicada en GitHub va **firmada con minisign** (`SHA256SUMS` + `SHA256SUMS.minisig`). Las versiones sin firma válida **no se instalan nunca**. Cómo se actualiza cada instalación:
+
+| Instalación | Actualización |
+|---|---|
+| `.deb` / `.rpm` | un temporizador del sistema, `display00-update.timer`, comprueba cada 6 h e instala solo |
+| AppImage / `install.sh` | el propio servicio `display00d` se actualiza en segundo plano cada 6 h |
+| AUR | tu ayudante de AUR (`yay -Syu`) |
+| Nix | `nix flake update` y reconstruir |
+| Compilado desde el código | `git pull` (y volver a compilar) |
+
+En la app: **Ajustes → Actualizaciones** muestra la versión, permite buscar, **instalar ahora** y tiene el interruptor **Actualizar automáticamente**. Si hay una versión nueva que no se instala sola (AUR, Nix, código), aparece un aviso en la barra.
+
+Con `.deb`/`.rpm`:
+
+```sh
+systemctl status display00-update.timer          # estado del temporizador
+sudo systemctl start display00-update.service    # forzar una comprobación ahora
+```
+
+**Desactivarlas:** el interruptor de la app; con `.deb`/`.rpm` también `sudo systemctl disable --now display00-update.timer`.
 
 ## Desinstalar
 

@@ -5,6 +5,10 @@
 # --appimage PATH installs that AppImage as the 'display00' command (+ desktop file and icon).
 # Inside the release tarball (prebuilt display00/display00d next to this script) nothing
 # is built: the binaries are just installed.
+# After installing, the user service is enabled + started (systemd) or an XDG autostart
+# entry is written (no systemd). An install-kind marker ('local'; 'appimage' for --appimage) tells the
+# daemon how to update itself. --appimage: the app itself runs ensure-service on first launch
+# (the AppImage embeds display00d; nothing else is set up here).
 set -euo pipefail
 
 YES=0 SYSTEM=0 UNINSTALL=0 DEPS=1 APPIMAGE_SRC=""
@@ -45,6 +49,9 @@ if ((SYSTEM)); then PREFIX=/usr/local; SUDO=sudo; else PREFIX="$HOME/.local"; SU
 [[ $(id -u) -eq 0 ]] && SUDO=
 if ((SYSTEM)); then UNITDIR=/etc/systemd/user; else UNITDIR="${XDG_CONFIG_HOME:-$HOME/.config}/systemd/user"; fi
 
+MARKER_DIR="$PREFIX/share/display00"
+AUTOSTART="${XDG_CONFIG_HOME:-$HOME/.config}/autostart/display00d.desktop"
+
 say() { printf '\033[1m==> %s\033[0m\n' "$*"; }
 have() { command -v "$1" >/dev/null 2>&1; }
 confirm() {
@@ -58,7 +65,11 @@ ICON_SIZES=(32 64 128)
 
 uninstall() {
   say "Removing Display00 from $PREFIX"
-  if have systemctl; then systemctl --user disable --now display00d.service 2>/dev/null || true; fi
+  if have systemctl; then
+    systemctl --user disable --now display00d.service 2>/dev/null || true
+    ((SYSTEM)) && as_root systemctl --global disable display00d.service 2>/dev/null || true
+  fi
+  rm -f "$AUTOSTART"
   $SUDO rm -f "$PREFIX/bin/display00" "$PREFIX/bin/display00d" \
     "$PREFIX/share/applications/display00.desktop" \
     "$PREFIX/share/icons/hicolor/scalable/apps/display00.svg" \
@@ -66,6 +77,8 @@ uninstall() {
   for s in "${ICON_SIZES[@]}" 512; do
     $SUDO rm -f "$PREFIX/share/icons/hicolor/${s}x${s}/apps/display00.png"
   done
+  $SUDO rm -f "$MARKER_DIR/install-kind"
+  rm -f "$HOME/.local/share/display00/appimage-path"
   $SUDO rm -rf "$PREFIX/share/display00"
   have systemctl && systemctl --user daemon-reload 2>/dev/null || true
   say "Done."
@@ -175,7 +188,14 @@ if [[ -n $APPIMAGE_SRC ]]; then
   $SUDO install -Dm644 "$ICON_DIR/icon.png" "$PREFIX/share/icons/hicolor/512x512/apps/display00.png"
   have gtk-update-icon-cache && $SUDO gtk-update-icon-cache -qtf "$PREFIX/share/icons/hicolor" 2>/dev/null || true
   have update-desktop-database && $SUDO update-desktop-database -q "$PREFIX/share/applications" 2>/dev/null || true
-  say "Installed. Launch 'display00'."
+  $SUDO mkdir -p "$MARKER_DIR"
+  # "appimage" (not "local"): the updater must replace the AppImage, never use the tarball.
+  echo appimage | $SUDO tee "$MARKER_DIR/install-kind" >/dev/null
+  # The daemon copy lives in the user's home and does not inherit $APPIMAGE: tell it which
+  # AppImage it belongs to (the app rewrites this file on every launch too).
+  mkdir -p "$HOME/.local/share/display00"
+  printf '%s\n' "$PREFIX/bin/display00" > "$HOME/.local/share/display00/appimage-path"
+  say "Installed. Launch 'display00' (it sets up and starts the background service on first run)."
   warn_path
   exit 0
 fi
@@ -197,7 +217,34 @@ sed "s|^ExecStart=.*|ExecStart=$PREFIX/bin/display00d|" "$UNIT_SRC" \
 
 have gtk-update-icon-cache && $SUDO gtk-update-icon-cache -qtf "$PREFIX/share/icons/hicolor" 2>/dev/null || true
 have update-desktop-database && $SUDO update-desktop-database -q "$PREFIX/share/applications" 2>/dev/null || true
-have systemctl && systemctl --user daemon-reload 2>/dev/null || true
+echo local | $SUDO tee "$MARKER_DIR/install-kind" >/dev/null
+
+enable_service() {
+  if have systemctl && [[ -d /run/systemd/system ]]; then
+    if ((SYSTEM)); then as_root systemctl --global enable display00d.service || true; fi
+    systemctl --user daemon-reload 2>/dev/null || true
+    if ((SYSTEM)); then
+      systemctl --user restart display00d.service 2>/dev/null || true
+    else
+      systemctl --user enable display00d.service 2>/dev/null || true
+      systemctl --user restart display00d.service 2>/dev/null \
+        || say "Could not start the user service now; it will start at next login."
+    fi
+    return 0
+  fi
+  say "systemd not available: writing XDG autostart entry"
+  mkdir -p "$(dirname "$AUTOSTART")"
+  cat > "$AUTOSTART" <<EOF2
+[Desktop Entry]
+Type=Application
+Name=Display00 daemon
+Exec=$PREFIX/bin/display00d
+X-GNOME-Autostart-enabled=true
+NoDisplay=true
+EOF2
+  echo "For Hyprland add to hyprland.conf:  exec-once = $PREFIX/bin/display00d"
+}
+enable_service
 
 say "Installed. Launch 'display00'."
 warn_path
