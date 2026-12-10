@@ -1,14 +1,14 @@
 {
   "name": "display00",
   "private": true,
-  "version": "0.2.1",
+  "version": "0.3.0",
   "type": "module",
   "scripts": {
     "dev": "vite",
     "build": "tsc && vite build",
     "preview": "vite preview",
     "tauri": "tauri",
-    "test:ui": "node --experimental-strip-types --no-warnings src/lib/snap.test.ts"
+    "test:ui": "node --experimental-strip-types --no-warnings src/lib/snap.test.ts && node --experimental-strip-types --no-warnings src/lib/conflicts.test.ts"
   },
   "dependencies": {
     "@tauri-apps/api": "^2",

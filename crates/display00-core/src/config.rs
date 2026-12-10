@@ -149,7 +149,7 @@ pub fn target_file() -> PathBuf {
     monitors_file(&config_dir())
 }
 
-fn monitors_file(dir: &Path) -> PathBuf {
+pub(crate) fn monitors_file(dir: &Path) -> PathBuf {
     match detect_flavor(dir) {
         Flavor::Lua => dir.join("monitors.lua"),
         Flavor::Classic => dir.join("monitors.conf"),
@@ -448,6 +448,9 @@ pub fn add_include_in(dir: &Path) -> Result<(), String> {
     }
     if !st.main.exists() {
         return Err(format!("No se encuentra {}", st.main.display()));
+    }
+    if crate::takeover::reenable_include_in(dir)? {
+        return Ok(());
     }
     if !st.writable {
         return Err(format!(

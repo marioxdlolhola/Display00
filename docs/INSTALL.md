@@ -1,16 +1,16 @@
 # Instalación
 
-Todos los paquetes se publican en la página de [Releases](https://github.com/marioxdlolhola/Display00/releases/latest). Los nombres de archivo de la versión 0.2.1 son:
+Todos los paquetes se publican en la página de [Releases](https://github.com/marioxdlolhola/Display00/releases/latest). Los nombres de archivo de la versión 0.3.0 son:
 
 | Archivo | Para |
 |---|---|
-| `Display00_0.2.1_amd64.deb` | Debian, Ubuntu y derivadas |
-| `Display00-0.2.1-1.x86_64.rpm` | Fedora, openSUSE |
-| `Display00_0.2.1_amd64.AppImage` | cualquier distro x86_64 |
-| `display00-0.2.1-linux-x86_64.tar.gz` | binarios + unidad systemd + `.desktop` + iconos |
+| `Display00_0.3.0_amd64.deb` | Debian, Ubuntu y derivadas |
+| `Display00-0.3.0-1.x86_64.rpm` | Fedora, openSUSE |
+| `Display00_0.3.0_amd64.AppImage` | cualquier distro x86_64 |
+| `display00-0.3.0-linux-x86_64.tar.gz` | binarios + unidad systemd + `.desktop` + iconos |
 | `SHA256SUMS` | sumas de verificación de todo lo anterior |
 
-> En versiones posteriores el número cambia en el nombre del archivo. Los comandos usan `releases/latest/download/<archivo>`; sustituye `0.2.1` por la versión actual.
+> En versiones posteriores el número cambia en el nombre del archivo. Los comandos usan `releases/latest/download/<archivo>`; sustituye `0.3.0` por la versión actual.
 
 Requisitos comunes: Hyprland (Lua 0.55+ o `hyprland.conf` clásico), `webkit2gtk-4.1` y GTK 3. Los paquetes `.deb` y `.rpm` ya los declaran como dependencias.
 
@@ -45,10 +45,10 @@ Debe mostrar `OK` junto al archivo descargado.
 Compatible con Debian 12+ y Ubuntu 22.04+ (el paquete se compila en Ubuntu 22.04, glibc 2.35).
 
 ```sh
-wget https://github.com/marioxdlolhola/Display00/releases/latest/download/Display00_0.2.1_amd64.deb
+wget https://github.com/marioxdlolhola/Display00/releases/latest/download/Display00_0.3.0_amd64.deb
 wget https://github.com/marioxdlolhola/Display00/releases/latest/download/SHA256SUMS
 sha256sum --ignore-missing -c SHA256SUMS
-sudo apt install ./Display00_0.2.1_amd64.deb
+sudo apt install ./Display00_0.3.0_amd64.deb
 ```
 
 `apt` resuelve `libwebkit2gtk-4.1-0` y `libgtk-3-0`. Instala `/usr/bin/display00`, `/usr/bin/display00d` y la unidad `/usr/lib/systemd/user/display00d.service` (no queda activada: la activa la app o tú, ver [Después de instalar](#después-de-instalar)).
@@ -58,7 +58,7 @@ Después: `display00`
 ## Fedora y openSUSE (.rpm)
 
 ```sh
-wget https://github.com/marioxdlolhola/Display00/releases/latest/download/Display00-0.2.1-1.x86_64.rpm
+wget https://github.com/marioxdlolhola/Display00/releases/latest/download/Display00-0.3.0-1.x86_64.rpm
 wget https://github.com/marioxdlolhola/Display00/releases/latest/download/SHA256SUMS
 sha256sum --ignore-missing -c SHA256SUMS
 ```
@@ -66,13 +66,13 @@ sha256sum --ignore-missing -c SHA256SUMS
 Fedora:
 
 ```sh
-sudo dnf install ./Display00-0.2.1-1.x86_64.rpm
+sudo dnf install ./Display00-0.3.0-1.x86_64.rpm
 ```
 
 openSUSE (el paquete no está firmado):
 
 ```sh
-sudo zypper install --allow-unsigned-rpm ./Display00-0.2.1-1.x86_64.rpm
+sudo zypper install --allow-unsigned-rpm ./Display00-0.3.0-1.x86_64.rpm
 ```
 
 Dependencias declaradas: `webkit2gtk4.1` y `gtk3`. Instala `/usr/bin/display00`.
@@ -90,7 +90,7 @@ cd Display00/packaging/arch
 makepkg -si
 ```
 
-Este `PKGBUILD` descarga el tarball de la etiqueta `v0.2.1` de GitHub (necesita que esa etiqueta exista) y compila con `rust`, `nodejs` y `pnpm`. Para compilar la rama principal, usa `PKGBUILD-git`:
+Este `PKGBUILD` descarga el tarball de la etiqueta `v0.3.0` de GitHub (necesita que esa etiqueta exista) y compila con `rust`, `nodejs` y `pnpm`. Para compilar la rama principal, usa `PKGBUILD-git`:
 
 ```sh
 cp PKGBUILD-git PKGBUILD   # en una carpeta de trabajo limpia
@@ -162,22 +162,22 @@ Con Nix, `display00` queda en el `PATH` del perfil o del sistema (al instalar el
 ## Cualquier distro: AppImage
 
 ```sh
-wget https://github.com/marioxdlolhola/Display00/releases/latest/download/Display00_0.2.1_amd64.AppImage
-chmod +x Display00_0.2.1_amd64.AppImage
-./Display00_0.2.1_amd64.AppImage
+wget https://github.com/marioxdlolhola/Display00/releases/latest/download/Display00_0.3.0_amd64.AppImage
+chmod +x Display00_0.3.0_amd64.AppImage
+./Display00_0.3.0_amd64.AppImage
 ```
 
 - Las AppImage necesitan **FUSE 2** (`libfuse2` en Debian/Ubuntu, `fuse2` en Arch, `fuse` en Fedora). Sin FUSE, ejecuta con:
 
   ```sh
-  ./Display00_0.2.1_amd64.AppImage --appimage-extract-and-run
+  ./Display00_0.3.0_amd64.AppImage --appimage-extract-and-run
   ```
 
 - La AppImage incluye `display00d`. Al activar una función que lo necesita, la app lo **copia a `~/.local/share/display00/display00d`** y crea la unidad de usuario (o el autoarranque XDG) apuntando a esa copia, para que no dependa de la ubicación del AppImage.
 - No se integra en el menú de aplicaciones por sí sola. Para tener el comando `display00`, entrada de menú e icono, usa el `install.sh` (desde un clon del repositorio):
 
   ```sh
-  ./scripts/install.sh --appimage /ruta/Display00_0.2.1_amd64.AppImage
+  ./scripts/install.sh --appimage /ruta/Display00_0.3.0_amd64.AppImage
   ```
 
   Lo instala como `~/.local/bin/display00` (con `.desktop` e icono); `--uninstall` lo elimina. Alternativa manual, solo el comando:
@@ -191,9 +191,9 @@ Después: `display00` (asegúrate de que `~/.local/bin` está en el `PATH`).
 ## Cualquier distro: tar.gz
 
 ```sh
-wget https://github.com/marioxdlolhola/Display00/releases/latest/download/display00-0.2.1-linux-x86_64.tar.gz
-tar xzf display00-0.2.1-linux-x86_64.tar.gz
-cd display00-0.2.1-linux-x86_64
+wget https://github.com/marioxdlolhola/Display00/releases/latest/download/display00-0.3.0-linux-x86_64.tar.gz
+tar xzf display00-0.3.0-linux-x86_64.tar.gz
+cd display00-0.3.0-linux-x86_64
 ```
 
 Contiene `display00`, `display00d`, `display00d.service`, `display00.desktop`, `icons/`, `install.sh`, `LICENSE` y `README.md`. Instalación manual en `~/.local`:
@@ -267,6 +267,8 @@ En NixOS el script se niega y remite al flake.
 Sin systemd, el bloqueo de la tapa en logind necesita `elogind-inhibit` (o `systemd-inhibit`); si no existe, el daemon avisa en su log y la tapa seguirá gestionándola el sistema.
 
 ## Después de instalar
+
+Con cualquier paquete basta con **abrir Display00** desde el menú de aplicaciones (o con `display00`): el asistente de primer arranque configura el resto, sin terminal. Las secciones siguientes son solo para hacerlo a mano.
 
 ### Hacer que Hyprland cargue el archivo de monitores
 

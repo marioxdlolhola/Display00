@@ -1,5 +1,5 @@
 import { invoke } from "@tauri-apps/api/core";
-import type { ConfigPreview, KnownMonitor, LidStatus, Monitor, Settings, SystemInfo } from "./types";
+import type { ConfigPreview, Conflict, KnownMonitor, LidStatus, Monitor, Settings, SystemInfo, TakeoverResult } from "./types";
 
 export const getMonitors = () => invoke<Monitor[]>("get_monitors");
 
@@ -35,3 +35,13 @@ export const systemInfo = (): Promise<SystemInfo | null> =>
   invoke<SystemInfo>("system_info").catch(() => null);
 
 export const addInclude = () => invoke<void>("add_include");
+
+export const scanConflicts = () => invoke<Conflict[]>("scan_conflicts");
+
+export const takeover = () => invoke<TakeoverResult>("takeover");
+
+export const restorePreviousConfig = () => invoke<number>("restore_previous_config");
+
+export const autoPlan = () => invoke<Monitor[]>("auto_plan");
+
+export const completeOnboarding = () => invoke<void>("complete_onboarding");

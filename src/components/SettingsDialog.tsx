@@ -1,13 +1,18 @@
 import { useEffect, useRef, useState } from "react";
-import { forgetMonitor, getSettings, knownMonitors, setAutoConfigure, systemInfo } from "../lib/api";
+import { forgetMonitor, knownMonitors, systemInfo } from "../lib/api";
 import pkg from "../../package.json";
-import type { KnownMonitor, Settings, SystemInfo } from "../lib/types";
+import type { KnownMonitor, SystemInfo } from "../lib/types";
 import "./dialogs.css";
 import { IconAuto, IconMonitor, IconMoon, IconSun } from "./icons";
+import { useDialog } from "../lib/useDialog";
 import { THEME_LABEL, type Theme, useTheme } from "../lib/theme";
 
 interface Props {
   onClose: () => void;
+  /** Estado de la autoconfiguración (null = aún desconocido) y acciones que abre App. */
+  autoOn: boolean | null;
+  onRequestAuto: (enable: boolean) => void;
+  onRestore: () => void;
 }
 
 const IconClose = () => (
@@ -86,38 +91,19 @@ function MemoryItem({ k, onForget }: { k: KnownMonitor; onForget: () => void }) 
   );
 }
 
-export function SettingsDialog({ onClose }: Props) {
+export function SettingsDialog({ onClose, autoOn, onRequestAuto, onRestore }: Props) {
   const [theme, setTheme] = useTheme();
-  const [settings, setSettings] = useState<Settings | null>(null);
   const [known, setKnown] = useState<KnownMonitor[]>([]);
   const [sys, setSys] = useState<SystemInfo | null>(null);
-  const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
   const load = () => {
-    getSettings().then(setSettings).catch((e) => setError(String(e)));
     systemInfo().then(setSys);
     knownMonitors().then(setKnown).catch((e) => setError(String(e)));
   };
   useEffect(load, []);
 
-  useEffect(() => {
-    const onKey = (e: KeyboardEvent) => e.key === "Escape" && onClose();
-    window.addEventListener("keydown", onKey);
-    return () => window.removeEventListener("keydown", onKey);
-  }, [onClose]);
-
-  const toggleAuto = async (enabled: boolean) => {
-    setBusy(true);
-    setError(null);
-    try {
-      setSettings(await setAutoConfigure(enabled));
-    } catch (e) {
-      setError(String(e));
-    } finally {
-      setBusy(false);
-    }
-  };
+  const ref = useDialog<HTMLDivElement>(onClose);
 
   const forget = async (id: string) => {
     try {
@@ -133,6 +119,7 @@ export function SettingsDialog({ onClose }: Props) {
   return (
     <div className="dlg-backdrop" onClick={onClose}>
       <div
+        ref={ref}
         className="dlg"
         style={{ width: "min(640px, 94vw)" }}
         role="dialog"
@@ -185,23 +172,31 @@ export function SettingsDialog({ onClose }: Props) {
               <h3>Automatización</h3>
             </div>
             <div className="dlg-card">
-              <label className={`toggle ${busy ? "busy" : ""}`}>
+              <label className="toggle">
                 <span className="toggle-text">
-                  <strong>Configurar los monitores al conectarlos</strong>
+                  <strong>Autoconfiguración</strong>
                   <small>
-                    Cada monitor recupera su resolución, refresco, escala y posición, y cada
-                    combinación de monitores su disposición. Un monitor nuevo arranca a su
-                    máxima resolución y tasa de refresco.
+                    Display00 se encarga de las pantallas: desactiva las reglas de monitores
+                    anteriores (con copia de seguridad) y configura cada monitor al conectarlo
+                    con su resolución, refresco, escala y posición recordados. Un monitor nuevo
+                    arranca a su máxima resolución y tasa de refresco.
                   </small>
                 </span>
                 <input
                   type="checkbox"
-                  checked={settings?.autoConfigure ?? false}
-                  disabled={busy || !settings}
-                  onChange={(e) => toggleAuto(e.target.checked)}
+                  checked={autoOn ?? false}
+                  disabled={autoOn === null}
+                  onChange={(e) => onRequestAuto(e.target.checked)}
                 />
                 <span className="toggle-track" />
               </label>
+              <div className="dlg-row">
+                <span className="toggle-text">
+                  <strong>Restaurar configuración anterior</strong>
+                  <small>Reactiva las reglas de monitores que Display00 desactivó.</small>
+                </span>
+                <button onClick={onRestore}>Restaurar…</button>
+              </div>
             </div>
           </section>
 

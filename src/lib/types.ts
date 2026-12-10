@@ -86,4 +86,24 @@ export interface SystemInfo {
   serviceManager: "systemd" | "none";
   serviceManaged: boolean;
   lockCommand: string;
+  hyprlandRunning?: boolean;
+  firstRun?: boolean;
+}
+
+export type ConflictKind = "monitorRule" | "monitorV2Block" | "luaMonitor" | "sourceMonitors";
+
+export interface Conflict {
+  file: string;
+  startLine: number;
+  endLine: number;
+  text: string;
+  kind: ConflictKind;
+}
+
+export interface TakeoverResult {
+  disabled: number;
+  files: string[];
+  backups: string[];
+  includeAdded: boolean;
+  monitorsFile: string;
 }

@@ -2,7 +2,7 @@ mod watch;
 
 use display00_core::ipc::{Flavor, Hyprland};
 use display00_core::settings::Settings;
-use display00_core::{Monitor, config, lid, profiles, service};
+use display00_core::{Monitor, config, lid, profiles, service, takeover};
 use serde::Serialize;
 use std::sync::Mutex;
 use tauri::{AppHandle, Emitter, Manager, State};
@@ -26,6 +26,11 @@ struct LidStatus {
     conflict: bool,
 }
 
+/// Instancia de Hyprland en ejecución, o un error claro si no la hay.
+pub(crate) fn hyprland() -> Result<Hyprland, String> {
+    Hyprland::discover().map_err(|_| "Hyprland no está en ejecución".to_string())
+}
+
 /// Monitores detectados por Hyprland.
 #[tauri::command]
 async fn get_monitors() -> Result<Vec<Monitor>, String> {
@@ -34,7 +39,7 @@ async fn get_monitors() -> Result<Vec<Monitor>, String> {
 
 /// Monitores reales (sin salidas virtuales), que son los que muestra la app.
 pub(crate) fn physical_monitors() -> Result<Vec<Monitor>, String> {
-    physical_monitors_of(&Hyprland::discover()?)
+    physical_monitors_of(&hyprland()?)
 }
 
 pub(crate) fn physical_monitors_of(hypr: &Hyprland) -> Result<Vec<Monitor>, String> {
@@ -56,7 +61,7 @@ fn preview_config(monitors: Vec<Monitor>) -> ConfigPreview {
 
 #[tauri::command]
 async fn lid_status() -> Result<LidStatus, String> {
-    let hypr = Hyprland::discover()?;
+    let hypr = hyprland()?;
     let internal = hypr
         .monitors()?
         .into_iter()
@@ -121,7 +126,7 @@ struct KnownMonitor {
 #[tauri::command]
 async fn known_monitors() -> Result<Vec<KnownMonitor>, String> {
     let db = profiles::Db::load().unwrap_or_default();
-    let connected: Vec<String> = Hyprland::discover()
+    let connected: Vec<String> = hyprland()
         .and_then(|h| h.monitors())
         .map(|ms| {
             profiles::physical(&ms)
@@ -166,12 +171,15 @@ struct SystemInfo {
     service_managed: bool,
     /// Comando de bloqueo sugerido por defecto en este sistema.
     lock_command: String,
+    hyprland_running: bool,
+    /// No existe todavía `~/.config/display00/settings.json`.
+    first_run: bool,
 }
 
 /// Información del entorno para que la interfaz adapte avisos y opciones.
 #[tauri::command]
 async fn system_info() -> SystemInfo {
-    let hypr = Hyprland::discover().ok();
+    let hypr = hyprland().ok();
     let include = config::include_status();
     let lock_command =
         if service::which("loginctl").is_none() && service::which("hyprlock").is_some() {
@@ -180,6 +188,8 @@ async fn system_info() -> SystemInfo {
             "loginctl lock-session"
         };
     SystemInfo {
+        hyprland_running: hypr.is_some(),
+        first_run: !Settings::exists() && profiles::Db::load().is_none(),
         flavor: hypr.as_ref().map_or(include.flavor, Hyprland::flavor),
         hyprland_version: hypr
             .and_then(|h| h.version())
@@ -196,6 +206,101 @@ async fn system_info() -> SystemInfo {
 #[tauri::command]
 async fn add_include() -> Result<(), String> {
     config::add_include()
+}
+
+/// Conflictos con la configuración de monitores previa del usuario.
+#[tauri::command]
+async fn scan_conflicts() -> Result<Vec<takeover::Conflict>, String> {
+    takeover::scan()
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct TakeoverReport {
+    disabled: usize,
+    files: Vec<String>,
+    backups: Vec<String>,
+    include_added: bool,
+    monitors_file: String,
+}
+
+/// Toma el control de los monitores: guarda lo actual, añade el include, desactiva la
+/// configuración previa (comentada, con copia) y activa la autoconfiguración.
+#[tauri::command]
+async fn takeover() -> Result<TakeoverReport, String> {
+    let hypr = hyprland()?;
+    let monitors = physical_monitors_of(&hypr)?;
+    // Se valida todo antes de escribir nada: si el desactivado no es posible, no se toca nada.
+    let conflicts = takeover::scan()?;
+    takeover::validate_disable(&conflicts)?;
+    let mut db = profiles::Db::load().unwrap_or_else(|| profiles::Db::seed(&monitors));
+    db.remember(&monitors);
+    db.save()?;
+    let monitors_file = config::save(&monitors)?;
+    let include_added = !config::include_status().included;
+    let main = config::include_status().main;
+    let snapshot = std::fs::read(&main).ok();
+    if include_added {
+        config::add_include()?;
+    }
+    let backups = match takeover::disable(&conflicts) {
+        Ok(b) => b,
+        Err(e) => {
+            // Deshace el include para que el estado quede como estaba.
+            if include_added && let Some(orig) = snapshot {
+                let _ = std::fs::write(std::fs::canonicalize(&main).unwrap_or(main), orig);
+            }
+            return Err(e);
+        }
+    };
+    let mut files: Vec<String> = conflicts
+        .iter()
+        .map(|c| c.file.display().to_string())
+        .collect();
+    files.dedup();
+    hypr.reload()
+        .map_err(|e| format!("No se pudo recargar Hyprland: {e}"))?;
+    let mut settings = Settings::load();
+    settings.auto_configure = true;
+    store_settings(&settings)?;
+    Ok(TakeoverReport {
+        disabled: conflicts
+            .iter()
+            .map(|c| c.end_line - c.start_line + 1)
+            .sum(),
+        files,
+        backups: backups.iter().map(|b| b.display().to_string()).collect(),
+        include_added,
+        monitors_file: monitors_file.display().to_string(),
+    })
+}
+
+/// Devuelve el control a la configuración previa y desactiva la autoconfiguración.
+#[tauri::command]
+async fn restore_previous_config() -> Result<usize, String> {
+    let n = takeover::restore()?;
+    let mut settings = Settings::load();
+    settings.auto_configure = false;
+    store_settings(&settings)?;
+    if let Ok(h) = hyprland() {
+        h.reload()
+            .map_err(|e| format!("No se pudo recargar Hyprland: {e}"))?;
+    }
+    Ok(n)
+}
+
+/// Disposición deseada para los monitores conectados, sin aplicarla.
+#[tauri::command]
+async fn auto_plan() -> Result<Vec<Monitor>, String> {
+    let monitors = physical_monitors()?;
+    let mut db = profiles::Db::load().unwrap_or_else(|| profiles::Db::seed(&monitors));
+    Ok(profiles::plan(&mut db, &monitors, None).desired)
+}
+
+/// Marca la primera ejecución como completada (crea el fichero de ajustes).
+#[tauri::command]
+async fn complete_onboarding() -> Result<(), String> {
+    Settings::load().save()
 }
 
 #[tauri::command]
@@ -242,7 +347,7 @@ async fn apply_monitors(
     state: State<'_, PendingState>,
     monitors: Vec<Monitor>,
 ) -> Result<ApplyStarted, String> {
-    let hypr = Hyprland::discover()?;
+    let hypr = hyprland()?;
     // Sin salidas virtuales (no son reales y no hay que reescribirlas al revertir).
     let previous = physical_monitors_of(&hypr)?;
     config::apply(&hypr, &monitors)?;
@@ -266,7 +371,7 @@ async fn apply_monitors(
         }
         if let Some(prev) = p.previous.take() {
             p.applied = None;
-            let r = Hyprland::discover().and_then(|h| config::apply(&h, &prev));
+            let r = hyprland().and_then(|h| config::apply(&h, &prev));
             let _ = app.emit("apply-reverted", r.err());
         }
     });
@@ -304,7 +409,7 @@ async fn revert_apply(state: State<'_, PendingState>) -> Result<(), String> {
         p.previous.take()
     };
     match prev {
-        Some(prev) => config::apply(&Hyprland::discover()?, &prev),
+        Some(prev) => config::apply(&hyprland()?, &prev),
         None => Ok(()),
     }
 }
@@ -331,7 +436,12 @@ pub fn run() {
             known_monitors,
             forget_monitor,
             system_info,
-            add_include
+            add_include,
+            scan_conflicts,
+            takeover,
+            restore_previous_config,
+            auto_plan,
+            complete_onboarding
         ])
         .run(tauri::generate_context!())
         .expect("error al iniciar Display00");

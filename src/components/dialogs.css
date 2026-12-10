@@ -147,3 +147,69 @@
 .about-list dd { margin: 0; min-width: 0; word-break: break-all; user-select: text; }
 .about-list .mono { font-family: var(--font-mono); font-size: var(--fs-xs); }
 .about-list a { color: var(--accent, inherit); }
+
+/* Diálogos apilados encima de otros (Ajustes) */
+.dlg-backdrop.stack { z-index: 55; }
+.dlg-note { margin: 0; font-size: var(--fs-md); line-height: 1.55; color: var(--muted); }
+.dlg-note strong { color: var(--text); }
+
+/* Lista de conflictos */
+.cf-groups { display: flex; flex-direction: column; gap: 8px; }
+.cf-group { border: 1px solid var(--border); border-radius: var(--r-lg); background: var(--surface-2); overflow: hidden; }
+.cf-group summary {
+  display: flex; align-items: center; justify-content: space-between; gap: 12px;
+  padding: 10px 14px; cursor: pointer; list-style: none;
+}
+.cf-group summary::-webkit-details-marker { display: none; }
+.cf-group summary::before { content: "▸"; color: var(--muted); margin-right: 8px; transition: transform var(--t-fast) var(--ease); }
+.cf-group[open] summary::before { transform: rotate(90deg); }
+.cf-group summary:focus-visible { outline: 2px solid var(--accent-ring); outline-offset: -2px; }
+.cf-file { flex: 1; min-width: 0; font: var(--fs-sm) var(--font-mono); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; direction: rtl; text-align: left; }
+.cf-group ul { list-style: none; margin: 0; padding: 0 14px 12px; display: flex; flex-direction: column; gap: 6px; max-height: 220px; overflow-y: auto; }
+.cf-group li { display: flex; gap: 10px; align-items: flex-start; }
+.cf-line { flex: none; font: var(--fs-xs) var(--font-mono); color: var(--muted); padding-top: 7px; min-width: 44px; }
+.cf-group pre {
+  margin: 0; flex: 1; min-width: 0; padding: 6px 10px; border-radius: var(--r-sm);
+  background: var(--code-bg); font: var(--fs-xs) var(--font-mono); white-space: pre-wrap; overflow-wrap: anywhere; user-select: text;
+}
+
+/* Opciones grandes */
+.opt-list { display: flex; flex-direction: column; gap: 10px; }
+button.opt {
+  display: flex; flex-direction: column; align-items: flex-start; gap: 4px; height: auto;
+  padding: 14px 16px; text-align: left; border-radius: var(--r-lg);
+}
+button.opt small { font-weight: 400; font-size: var(--fs-sm); color: var(--muted); }
+
+/* Hyprland no está en ejecución */
+.nohypr { flex: 1; display: grid; place-items: center; padding: 32px; }
+.nohypr-card { max-width: 440px; display: flex; flex-direction: column; align-items: center; gap: 14px; text-align: center; }
+.nohypr-card h2 { margin: 0; font-size: var(--fs-xl); font-weight: 650; }
+.nohypr-card p { margin: 0; line-height: 1.6; color: var(--muted); font-size: var(--fs-md); }
+.nohypr-icon { display: grid; place-items: center; width: 64px; height: 64px; border-radius: var(--r-xl); background: var(--warning-soft); color: var(--warning); }
+.nohypr-icon svg { width: 30px; height: 30px; }
+
+/* Asistente de primera ejecución */
+.ob { width: min(560px, 94vw); }
+.ob-body { padding: 28px 28px 8px; display: flex; flex-direction: column; gap: 14px; min-height: 300px; }
+.ob-body h2 { margin: 0; font-size: var(--fs-xl); font-weight: 650; }
+.ob-body p { margin: 0; line-height: 1.6; color: var(--muted); font-size: var(--fs-md); }
+.ob-logo { width: 64px; height: 64px; }
+.ob-badge { align-self: flex-start; font-size: var(--fs-xs); font-weight: 600; padding: 2px 8px; border-radius: var(--r-full); background: var(--accent-soft); color: var(--accent); }
+.ob-dots { display: flex; gap: 6px; align-items: center; }
+.ob-dots span { width: 7px; height: 7px; border-radius: 50%; background: var(--surface-3); transition: all var(--t) var(--ease); }
+.ob-dots span.on { background: var(--accent); width: 20px; border-radius: var(--r-full); }
+.ob-dots span.done { background: var(--accent); opacity: .5; }
+
+/* Botón destacado "Autoconfiguración" de la barra superior */
+button.auto-btn {
+  display: inline-flex; align-items: center; gap: 7px; height: 32px; padding: 0 12px;
+  margin-right: 4px; border-radius: var(--r-full); font-size: var(--fs-sm);
+}
+button.auto-btn .auto-state {
+  font-size: var(--fs-xs); padding: 1px 7px; border-radius: var(--r-full);
+  background: var(--surface-3); color: var(--muted);
+}
+button.auto-btn.on { border-color: var(--accent); color: var(--accent); background: var(--accent-soft); }
+button.auto-btn.on .auto-state { background: var(--accent); color: var(--accent-fg); }
+@media (max-width: 1000px) { button.auto-btn span:not(.auto-state) { display: none; } }

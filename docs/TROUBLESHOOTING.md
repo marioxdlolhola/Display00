@@ -11,6 +11,30 @@ Con Home Manager/Nix la configuración es de solo lectura: usa `programs.display
 
 Si ya está la línea y aun así no se respeta, comprueba que no hay reglas `monitor=`/`hl.monitor` posteriores que la sobrescriban.
 
+## Mis reglas antiguas siguen aplicándose
+
+Con la autoconfiguración activa, Display00 comenta tus reglas anteriores. Si alguna sigue aplicándose:
+
+- Puede estar en un archivo incluido que Display00 no siguió: busca `monitor`, `monitorv2` o `hl.monitor` en el resto de tu configuración (`grep -rn "monitor" ~/.config/hypr`) y los `source =`/`require` que cargan archivos de monitores (p. ej. el de nwg-displays).
+- Que la línea de include de Display00 esté **después** de las reglas, o que otro archivo cargado más tarde las repita.
+- Con **NixOS / Home Manager** la configuración es de solo lectura y Display00 no puede desactivar nada: la app muestra qué líneas quitar o comentar en tu configuración de Nix; hazlo y reconstruye.
+
+## Restaurar mi configuración anterior a mano
+
+Lo normal es **Ajustes → Restaurar configuración anterior**. A mano:
+
+```sh
+grep -rn "\[Display00\] desactivado: " ~/.config/hypr
+```
+
+En cada línea que salga, quita el prefijo `# [Display00] desactivado: ` (clásica) o `-- [Display00] desactivado: ` (Lua). Para que Hyprland no cargue ya el archivo de Display00, comenta su línea de include (`require("monitors")` o `source = ~/.config/hypr/monitors.conf`). Después recarga: `hyprctl reload`.
+
+Las copias de seguridad están junto a cada archivo modificado, con el nombre `<archivo>.display00-bak-<fecha>` (por ejemplo `~/.config/hypr/hyprland.lua.display00-bak-...`); puedes copiarlas encima del original.
+
+## Hyprland no está en ejecución
+
+Si la app muestra "Hyprland no está en ejecución", inicia sesión en Hyprland (Display00 necesita su socket) y pulsa **Reintentar**.
+
 ## Los colores o el contraste cambian por HDMI
 
 Por HDMI, los modos que coinciden con un formato de **televisión** (CTA-861: 1080p, 1440p ultrawide, 4K, 720p... a 24/25/30/50/60/100/120/144/200/240 Hz exactos y sus variantes NTSC) se emiten con **rango de color limitado** (16-235). Muchos monitores lo interpretan como rango completo y el negro sale gris y lavado. Los modos de **PC** (p. ej. 1920x1080 a 119,98 Hz) se emiten con rango completo.
@@ -76,7 +100,7 @@ Para hacerlo permanente, copia `/usr/share/applications/display00.desktop` a `~/
 - Error de FUSE (`dlopen(): error loading libfuse.so.2`): instala FUSE 2 (`libfuse2` en Debian/Ubuntu, `fuse2` en Arch, `fuse` en Fedora), o ejecuta:
 
   ```sh
-  ./Display00_0.2.1_amd64.AppImage --appimage-extract-and-run
+  ./Display00_0.3.0_amd64.AppImage --appimage-extract-and-run
   ```
 
 - Comprueba el permiso de ejecución: `chmod +x Display00_*.AppImage`.

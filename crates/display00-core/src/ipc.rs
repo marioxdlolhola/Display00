@@ -236,6 +236,11 @@ impl Hyprland {
         Ok(stdout)
     }
 
+    /// Recarga la configuración (`hyprctl reload`).
+    pub fn reload(&self) -> Result<(), String> {
+        self.hyprctl(&["reload"]).map(|_| ())
+    }
+
     /// Ejecuta código Lua en Hyprland (`hyprctl eval`).
     pub fn eval(&self, lua: &str) -> Result<(), String> {
         let out = self.hyprctl(&["eval", lua])?;

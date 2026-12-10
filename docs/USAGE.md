@@ -4,6 +4,18 @@
 
 Desde el menú de aplicaciones o con `display00` en una terminal (se abre desatachada y la terminal queda libre). Opciones: `--foreground`/`-f` (se queda en primer plano y muestra los logs, útil para depurar), `--version`/`-V` y `--help`/`-h`.
 
+## Asistente de primer arranque
+
+Al abrir la app por primera vez (cuando no existe `~/.config/display00/settings.json`) aparece un asistente. Se muestra **una sola vez**: saltarlo también cuenta como visto.
+
+1. **Bienvenida**.
+2. **Tu sistema**: versión de Hyprland, tipo de configuración (Lua o clásica), monitores detectados y reglas de monitor anteriores encontradas.
+3. **Que Display00 gestione tus pantallas** (recomendado) o **Ahora no**. Ver [Autoconfiguración](#autoconfiguración-display00-toma-el-control).
+4. **Modo tapa**, solo si el equipo es un portátil.
+5. **Listo**.
+
+Si Hyprland no está en ejecución, la app muestra **"Hyprland no está en ejecución"** con un botón **Reintentar**.
+
 ## Pantalla principal
 
 - **Lienzo**: muestra los monitores a escala. Arrastra una pantalla para moverla.
@@ -56,6 +68,28 @@ Si Hyprland no carga ese archivo, aparece el aviso de include; ver [INSTALL.md](
 
 Display00 usa Lua (`hyprctl eval`) si existe `~/.config/hypr/hyprland.lua` y Hyprland es 0.55 o superior; en cualquier otro caso usa el formato clásico (`hyprctl keyword`).
 
+## Autoconfiguración: Display00 toma el control
+
+Activar la autoconfiguración significa que **Display00 gestiona la configuración de tus monitores**. Se activa desde el asistente o en **Ajustes**. Al activarla se muestra una confirmación con la lista de las reglas de monitor anteriores que se van a **desactivar**. Tras aceptar:
+
+1. Recuerda los monitores actuales.
+2. Escribe su archivo de monitores: `~/.config/hypr/monitors.lua` (modo Lua) o `~/.config/hypr/monitors.conf` (clásica).
+3. Añade la línea de include en tu configuración si falta.
+4. **Desactiva** las reglas anteriores comentándolas, **nunca las borra**. Cada línea se marca con el prefijo `# [Display00] desactivado: ` (clásica) o `-- [Display00] desactivado: ` (Lua). Antes de tocar un archivo se guarda una copia `<archivo>.display00-bak-<fecha>`.
+5. Recarga Hyprland.
+6. Propone la mejor configuración (la recordada o, si no hay, la máxima resolución y luego la máxima frecuencia) con el diálogo habitual de 15 s para confirmar o revertir.
+
+Se detectan líneas `monitor=`, bloques `monitorv2 {}`, llamadas `hl.monitor({...})` e includes de otros archivos de monitores (por ejemplo el de nwg-displays o `require("config.monitors")`), siguiendo recursivamente los `source =` y `require`.
+
+**NixOS / Home Manager**: si la configuración es de solo lectura no se puede desactivar nada automáticamente; la app muestra qué líneas debes quitar o comentar en tu configuración de Nix.
+
+### Restaurar la configuración anterior
+
+- Al **desactivar** la autoconfiguración eliges entre **Solo desactivar** y **Desactivar y restaurar mi configuración anterior**.
+- También puedes usar **Ajustes → Restaurar configuración anterior**.
+
+Restaurar descomenta exactamente las líneas marcadas, tal como estaban, comenta la línea de include de Display00 con `[Display00] include desactivado` y recarga Hyprland.
+
 ## Memoria y autoconfiguración
 
 Cada monitor se identifica por su **EDID** (fabricante, modelo y nº de serie) y recuerda resolución, refresco, escala, rotación, VRR y última posición. Cada **combinación de monitores conectados** (perfil) recuerda su disposición exacta (posiciones y cuáles están activos).
@@ -95,6 +129,7 @@ Por HDMI, los modos que coinciden con un formato de televisión (1080p a 60/120 
 ## Ajustes
 
 - **Apariencia → Tema**: claro, oscuro o "Sistema" (sigue al escritorio). También con el botón de la barra superior.
-- **Automatización**: autoconfiguración al conectar monitores.
+- **Automatización**: autoconfiguración (Display00 gestiona tus pantallas) y configuración de los monitores al conectarlos.
+- **Restaurar configuración anterior**: devuelve tus reglas de monitor originales (ver [arriba](#restaurar-la-configuración-anterior)).
 - **Monitores recordados**: lo que Display00 sabe de cada monitor.
 - **Acerca de / Sistema**: versión, versión de Hyprland, tipo de configuración (Lua o clásica), archivo de monitores y estado del servicio.

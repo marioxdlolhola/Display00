@@ -46,6 +46,11 @@ fn path() -> PathBuf {
 }
 
 impl Settings {
+    /// ¿Existe ya el fichero de ajustes? (si no, es la primera ejecución)
+    pub fn exists() -> bool {
+        path().exists()
+    }
+
     /// ¿Hace falta el daemon?
     pub fn needs_daemon(&self) -> bool {
         self.lid_mode || self.auto_configure

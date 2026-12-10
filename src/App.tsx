@@ -18,15 +18,24 @@ import {
 } from "./components/icons";
 import { THEME_LABEL, type Theme, useTheme } from "./lib/theme";
 import { ShortcutsDialog } from "./components/ShortcutsDialog";
+import { DisableAutoDialog, EnableAutoDialog, RestoreDialog } from "./components/AutoConfigDialogs";
+import { NoHyprland } from "./components/NoHyprland";
+import { Onboarding } from "./components/Onboarding";
 import { SettingsDialog } from "./components/SettingsDialog";
 import { IncludeBanner } from "./components/IncludeBanner";
 import {
   applyMonitors,
+  autoPlan,
   confirmApply,
   getMonitors,
+  getSettings,
+  restorePreviousConfig,
+  setAutoConfigure,
+  takeover,
   previewConfig,
   revertApply,
 } from "./lib/api";
+import { isNoHyprland, restoreSummary, takeoverSummary } from "./lib/conflicts";
 import { arrange } from "./lib/layout";
 import { settle } from "./lib/snap";
 import { systemInfo } from "./lib/api";
@@ -74,17 +83,31 @@ export default function App() {
   const [busy, setBusy] = useState(false);
   const [showSettings, setShowSettings] = useState(false);
   const [sysInfo, setSysInfo] = useState<SystemInfo | null>(null);
+  const [autoOn, setAutoOn] = useState<boolean | null>(null);
+  const [autoDlg, setAutoDlg] = useState<"enable" | "disable" | "restore" | null>(null);
+  const [onboarded, setOnboarded] = useState(false);
+  const [retrying, setRetrying] = useState(false);
   const [includeDismissed, setIncludeDismissed] = useState(false);
   const refreshSys = useCallback(() => {
     systemInfo().then(setSysInfo);
   }, []);
   useEffect(refreshSys, [refreshSys]);
+  useEffect(() => {
+    getSettings().then((s) => setAutoOn(s.autoConfigure)).catch(() => {});
+  }, []);
 
   const flash = useCallback(
     (msg: string, kind: "ok" | "error" = "ok") => setToast({ msg, kind }),
     [],
   );
-  const fail = useCallback((e: unknown) => flash(String(e), "error"), [flash]);
+  const fail = useCallback(
+    (e: unknown) => {
+      const msg = String(e);
+      if (isNoHyprland(msg)) setError(msg);
+      flash(msg, "error");
+    },
+    [flash],
+  );
 
   const resetHistory = () => {
     history.current = { stack: [], last: 0 };
@@ -213,11 +236,11 @@ export default function App() {
     flash("Pantallas organizadas una junto a otra");
   };
 
-  const apply = async () => {
+  const apply = async (list: Monitor[] = monitors) => {
     setBusy(true);
     setError(null);
     try {
-      const { revertIn } = await applyMonitors(monitors);
+      const { revertIn } = await applyMonitors(list);
       setPending(revertIn);
     } catch (e) {
       fail(e);
@@ -248,6 +271,48 @@ export default function App() {
     }
   };
 
+  /** Toma el control: desactiva reglas previas, activa la autoconfiguración y calcula el plan. */
+  const doTakeover = async (): Promise<Monitor[] | null> => {
+    const r = await takeover();
+    setAutoOn(true); // el comando ya guarda el ajuste y arranca el servicio
+    flash(takeoverSummary(r));
+    try {
+      return await autoPlan();
+    } catch (e) {
+      fail(e);
+      return null;
+    }
+  };
+
+  /** Carga el plan en el editor y lo aplica (aparece el aviso de 15 s). */
+  const applyPlan = async (plan: Monitor[] | null) => {
+    if (!plan || plan.length === 0) return;
+    setMonitors(plan);
+    resetHistory();
+    setFitKey((k) => k + 1);
+    await apply(plan);
+  };
+
+  const requestAuto = (enable: boolean) => setAutoDlg(enable ? "enable" : "disable");
+
+  const restore = async () => {
+    const n = await restorePreviousConfig();
+    setAutoOn(false);
+    flash(`Configuración anterior restaurada: ${restoreSummary(n)}`);
+  };
+
+  const disableOnly = async () => {
+    setAutoOn((await setAutoConfigure(false)).autoConfigure);
+    flash("Autoconfiguración desactivada");
+  };
+
+  const retry = async () => {
+    setRetrying(true);
+    refreshSys();
+    await load();
+    setTimeout(() => setRetrying(false), 400);
+  };
+
   const showPreview = async () => {
     try {
       setPreview(await previewConfig(monitors));
@@ -258,7 +323,8 @@ export default function App() {
 
   // Atajos de teclado. `act` siempre apunta a las funciones del último render.
   const act = useRef({ apply: () => {}, discard: () => {}, undo: () => {}, nudge: (_dx: number, _dy: number) => {} });
-  const modalOpen = showSettings || !!preview || showKeys || pending !== null;
+  const showOnboarding = !!sysInfo?.firstRun && !onboarded && sysInfo.hyprlandRunning !== false;
+  const modalOpen = showSettings || autoDlg !== null || showOnboarding || !!preview || showKeys || pending !== null;
   act.current = {
     apply: () => void (dirty && !busy && apply()),
     discard: () => void (dirty && !busy && discard()),
@@ -311,6 +377,14 @@ export default function App() {
 
   const current = monitors.find((m) => m.id === selected) ?? null;
 
+  if (sysInfo?.hyprlandRunning === false || (error && isNoHyprland(error))) {
+    return (
+      <div className="app">
+        <NoHyprland onRetry={retry} busy={retrying} />
+      </div>
+    );
+  }
+
   return (
     <div className="app">
       <header className="topbar">
@@ -334,6 +408,18 @@ export default function App() {
         </nav>
 
         <div className="actions">
+          {autoOn !== null && (
+            <button
+              className={`auto-btn ${autoOn ? "on" : ""}`}
+              onClick={() => requestAuto(!autoOn)}
+              title={autoOn ? "Autoconfiguración activada: Display00 gestiona las pantallas" : "Activar la autoconfiguración"}
+            >
+              <IconAuto />
+              <span>Autoconfiguración</span>
+              <span className="auto-state">{autoOn ? "Activada" : "Desactivada"}</span>
+            </button>
+          )}
+          <span className="sep" />
           <button
             className="icon"
             onClick={organize}
@@ -422,7 +508,7 @@ export default function App() {
           <button onClick={discard} disabled={busy} title="Descartar (Esc)">
             Descartar
           </button>
-          <button className="primary" disabled={busy} onClick={apply} title="Aplicar (Ctrl+Intro)">
+          <button className="primary" disabled={busy} onClick={() => apply()} title="Aplicar (Ctrl+Intro)">
             {busy ? "Aplicando…" : "Aplicar cambios"}
           </button>
         </div>
@@ -440,7 +526,42 @@ export default function App() {
 
       {showKeys && <ShortcutsDialog onClose={() => setShowKeys(false)} />}
 
-      {showSettings && <SettingsDialog onClose={() => setShowSettings(false)} />}
+      {showSettings && (
+        <SettingsDialog
+          onClose={() => setShowSettings(false)}
+          autoOn={autoOn}
+          onRequestAuto={requestAuto}
+          onRestore={() => setAutoDlg("restore")}
+        />
+      )}
+
+      {autoDlg === "enable" && (
+        <EnableAutoDialog
+          onClose={() => setAutoDlg(null)}
+          onConfirm={async () => {
+            const plan = await doTakeover();
+            setAutoDlg(null);
+            await applyPlan(plan);
+          }}
+        />
+      )}
+      {autoDlg === "disable" && (
+        <DisableAutoDialog onClose={() => setAutoDlg(null)} onDisable={disableOnly} onRestore={restore} />
+      )}
+      {autoDlg === "restore" && <RestoreDialog onClose={() => setAutoDlg(null)} onConfirm={restore} />}
+
+      {showOnboarding && sysInfo && (
+        <Onboarding
+          info={sysInfo}
+          monitors={monitors}
+          onTakeover={async () => (await doTakeover()) ?? []}
+          onFinish={(plan) => {
+            setOnboarded(true);
+            refreshSys();
+            void applyPlan(plan && plan.length ? plan : null);
+          }}
+        />
+      )}
 
       {pending !== null && (
         <ConfirmDialog seconds={pending} onKeep={keep} onRevert={revert} />

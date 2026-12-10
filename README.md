@@ -32,6 +32,14 @@ Todo funciona en local: sin cuentas, sin red, sin telemetría.
 - Aplicar en caliente con confirmación: si no confirmas en **15 s**, se revierte solo (la cuenta atrás corre en el backend, así que funciona aunque te quedes sin imagen).
 - Se guarda en `~/.config/hypr/monitors.lua` (o `monitors.conf`) con copia `.bak`, conservando las reglas de monitores desconectados.
 
+**Asistente de primer arranque**
+- La primera vez que abres la app (sin `~/.config/display00/settings.json`) un asistente te guía: Bienvenida, Tu sistema, autoconfiguración, modo tapa (solo portátiles) y Listo. Se muestra una sola vez (saltarlo también cuenta).
+- Sin terminal: tras instalar cualquier paquete, abre Display00 desde el menú de aplicaciones y el asistente hace el resto.
+
+**Autoconfiguración (Display00 gestiona tus pantallas)**
+- Al activarla, Display00 toma el control de la configuración de monitores: **desactiva** (comenta, nunca borra) tus reglas anteriores, con copia de seguridad, y escribe las suyas. Se puede deshacer con **Restaurar configuración anterior**.
+- Si tu configuración de Hyprland es de solo lectura (NixOS / Home Manager), la app te indica qué líneas quitar o comentar a mano.
+
 **Memoria y autoconfiguración**
 - Cada monitor se identifica por su EDID (fabricante, modelo, nº de serie) y recuerda resolución, refresco, escala, rotación, VRR y posición.
 - Cada combinación de monitores recuerda su disposición exacta y la restaura al reconectarla.
@@ -75,14 +83,14 @@ Descarga desde la [última release](https://github.com/marioxdlolhola/Display00/
 
 ```sh
 # Debian / Ubuntu / Mint / Pop!_OS / Kali
-wget https://github.com/marioxdlolhola/Display00/releases/latest/download/Display00_0.2.1_amd64.deb
-sudo apt install ./Display00_0.2.1_amd64.deb
+wget https://github.com/marioxdlolhola/Display00/releases/latest/download/Display00_0.3.0_amd64.deb
+sudo apt install ./Display00_0.3.0_amd64.deb
 
 # Fedora
-sudo dnf install https://github.com/marioxdlolhola/Display00/releases/latest/download/Display00-0.2.1-1.x86_64.rpm
+sudo dnf install https://github.com/marioxdlolhola/Display00/releases/latest/download/Display00-0.3.0-1.x86_64.rpm
 
 # openSUSE
-sudo zypper install --allow-unsigned-rpm https://github.com/marioxdlolhola/Display00/releases/latest/download/Display00-0.2.1-1.x86_64.rpm
+sudo zypper install --allow-unsigned-rpm https://github.com/marioxdlolhola/Display00/releases/latest/download/Display00-0.3.0-1.x86_64.rpm
 
 # Arch (garantizado, desde el repositorio)
 git clone https://github.com/marioxdlolhola/Display00 && cd Display00/packaging/arch && makepkg -si
@@ -91,11 +99,11 @@ git clone https://github.com/marioxdlolhola/Display00 && cd Display00/packaging/
 nix run github:marioxdlolhola/Display00
 
 # Cualquier distro
-wget https://github.com/marioxdlolhola/Display00/releases/latest/download/Display00_0.2.1_amd64.AppImage
-chmod +x Display00_0.2.1_amd64.AppImage && ./Display00_0.2.1_amd64.AppImage
+wget https://github.com/marioxdlolhola/Display00/releases/latest/download/Display00_0.3.0_amd64.AppImage
+chmod +x Display00_0.3.0_amd64.AppImage && ./Display00_0.3.0_amd64.AppImage
 ```
 
-> Si hay una versión posterior a 0.2.1, cambia el número en el nombre del archivo (consulta la página de la release).
+> Si hay una versión posterior a 0.3.0, cambia el número en el nombre del archivo (consulta la página de la release).
 
 ## Abrir Display00
 
@@ -111,11 +119,14 @@ Si aparece `display00: command not found`, mira [la solución](docs/TROUBLESHOOT
 
 ## Primeros pasos
 
-1. Abre **Display00** desde el menú de aplicaciones o con `display00`.
-2. Si aparece el **aviso de include** ("Hyprland no está cargando el archivo de monitores"), pulsa **Añadirlo automáticamente**. Sin esa línea en tu configuración, los cambios se pierden al reiniciar Hyprland.
-3. Arrastra las pantallas, cambia resolución, escala, etc. y pulsa **Aplicar** (Ctrl+Intro). Tienes **15 s** para conservar los cambios; si no, se revierte.
-4. En un portátil, selecciona la pantalla interna y activa **Apagar al cerrar la tapa** (modo tapa). La app activa el servicio `display00d` por ti.
-5. Opcional: en **Ajustes**, la autoconfiguración de monitores recién conectados (activada por defecto).
+1. Abre **Display00** desde el menú de aplicaciones o con `display00`. No hace falta tocar la terminal ni editar archivos.
+2. Sigue el **asistente de primer arranque**: Bienvenida, **Tu sistema** (versión de Hyprland, configuración Lua o clásica, monitores y reglas de monitor anteriores encontradas), y elige **Que Display00 gestione tus pantallas** (recomendado) o **Ahora no**.
+3. Si lo activas, confirma la lista de reglas anteriores que se van a desactivar. Display00 recuerda tus monitores, escribe su archivo, añade la línea de include si falta, recarga Hyprland y propone la mejor configuración; tienes **15 s** para conservarla, o se revierte.
+4. En un portátil, el asistente te pregunta por el **modo tapa** (apagar la interna al cerrar la tapa). La app activa el servicio `display00d` por ti.
+5. Después, arrastra las pantallas, cambia resolución, escala, etc. y pulsa **Aplicar** (Ctrl+Intro).
+6. Si Hyprland no está en ejecución, la app muestra "Hyprland no está en ejecución" con **Reintentar**.
+
+Para volver a tu configuración anterior: **Ajustes → Restaurar configuración anterior** ([más información](docs/USAGE.md#restaurar-la-configuración-anterior)).
 
 Guía completa de la interfaz: [docs/USAGE.md](docs/USAGE.md).
 
