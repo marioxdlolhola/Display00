@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from "react";
+import type { KeyboardEvent } from "react";
 import { checkUpdates, forgetMonitor, getSettings, installUpdate, knownMonitors, saveSettings, systemInfo } from "../lib/api";
 import { autoExplanation, isManualKind, kindLabel, relativeTime } from "../lib/updates";
 import pkg from "../../package.json";
@@ -10,6 +11,13 @@ import { WhatsNew } from "./WhatsNew";
 import type { ChangelogEntry } from "../lib/changelog";
 import { useDialog } from "../lib/useDialog";
 import { useTheme } from "../lib/theme";
+import {
+  SECTION_STORAGE_KEY,
+  SETTINGS_SECTIONS,
+  normalizeSection,
+  stepSection,
+  type SettingsSectionId,
+} from "../lib/settingsSections";
 
 interface Props {
   onClose: () => void;
@@ -23,8 +31,8 @@ interface Props {
   onAutoUpdate: (v: boolean) => void;
   onToast: (msg: string, kind?: "ok" | "error") => void;
   changelog: ChangelogEntry[];
-  /** Sección a la que desplazarse al abrir. */
-  initialSection?: "apariencia" | "actualizaciones";
+  /** Apartado que se muestra al abrir. */
+  initialSection?: SettingsSectionId;
 }
 
 const IconClose = () => (
@@ -108,7 +116,7 @@ function UpdatesSection({ update, onUpdate, autoUpdate, onAutoUpdate, onToast }:
   const [installing, setInstalling] = useState(false);
   const [err, setErr] = useState<string | null>(null);
 
-  if (!update) return null;
+  if (!update) return <div className="mem-empty"><span className="spinner" aria-hidden="true" />Cargando…</div>;
   const manual = isManualKind(update.kind);
   const pkgKind = update.kind === "deb" || update.kind === "rpm";
 
@@ -156,11 +164,12 @@ function UpdatesSection({ update, onUpdate, autoUpdate, onAutoUpdate, onToast }:
   };
 
   return (
-    <section className="dlg-section" id="settings-actualizaciones">
-      <div className="dlg-section-head">
-        <h3>Actualizaciones</h3>
-        {update.available && <span className="dlg-count">Nueva versión disponible</span>}
-      </div>
+    <section className="dlg-section">
+      {update.available && (
+        <div className="dlg-section-head">
+          <span className="dlg-count">Nueva versión disponible</span>
+        </div>
+      )}
       <div className="dlg-card">
         <dl className="about-list">
           <dt>Versión actual</dt>
@@ -228,13 +237,42 @@ export function SettingsDialog({ onClose, autoOn, onRequestAuto, onRestore, chan
 
   const ref = useDialog<HTMLDivElement>(onClose);
 
+  const [section, setSection] = useState<SettingsSectionId>(() => {
+    let saved: string | null = null;
+    try {
+      saved = localStorage.getItem(SECTION_STORAGE_KEY);
+    } catch {
+      /* sin almacenamiento */
+    }
+    return normalizeSection(initialSection ?? saved);
+  });
+  const panelRef = useRef<HTMLDivElement>(null);
+  const tabRefs = useRef<Record<string, HTMLButtonElement | null>>({});
+
+  const select = (id: SettingsSectionId, focus = false) => {
+    setSection(id);
+    try {
+      localStorage.setItem(SECTION_STORAGE_KEY, id);
+    } catch {
+      /* ignorar */
+    }
+    if (focus) tabRefs.current[id]?.focus();
+  };
+
   useEffect(() => {
-    if (!initialSection) return;
-    const id = window.setTimeout(() => {
-      document.getElementById(`settings-${initialSection}`)?.scrollIntoView({ block: "start" });
-    }, 0);
-    return () => clearTimeout(id);
-  }, [initialSection]);
+    if (panelRef.current) panelRef.current.scrollTop = 0;
+  }, [section]);
+
+  const onNavKey = (e: KeyboardEvent) => {
+    let next: SettingsSectionId | null = null;
+    if (e.key === "ArrowDown" || e.key === "ArrowRight") next = stepSection(section, 1);
+    else if (e.key === "ArrowUp" || e.key === "ArrowLeft") next = stepSection(section, -1);
+    else if (e.key === "Home") next = SETTINGS_SECTIONS[0].id;
+    else if (e.key === "End") next = SETTINGS_SECTIONS[SETTINGS_SECTIONS.length - 1].id;
+    if (!next) return;
+    e.preventDefault();
+    select(next, true);
+  };
 
   const forget = async (id: string) => {
     try {
@@ -245,14 +283,14 @@ export function SettingsDialog({ onClose, autoOn, onRequestAuto, onRestore, chan
     }
   };
 
+  const active = SETTINGS_SECTIONS.find((s) => s.id === section) ?? SETTINGS_SECTIONS[0];
   const connected = known.filter((k) => k.connected).length;
 
   return (
     <div className="dlg-backdrop" onClick={onClose}>
       <div
         ref={ref}
-        className="dlg"
-        style={{ width: "min(640px, 94vw)" }}
+        className="dlg dlg-settings"
         role="dialog"
         aria-modal="true"
         aria-labelledby="settings-title"
@@ -261,25 +299,51 @@ export function SettingsDialog({ onClose, autoOn, onRequestAuto, onRestore, chan
         <div className="dlg-head">
           <div>
             <h2 id="settings-title">Ajustes</h2>
-            <p>Comportamiento automático y monitores que Display00 recuerda.</p>
+            <p>Preferencias de Display00</p>
           </div>
           <button className="dlg-close" onClick={onClose} aria-label="Cerrar" title="Cerrar (Esc)">
             <IconClose />
           </button>
         </div>
 
-        <div className="dlg-body">
-          <section className="dlg-section" id="settings-apariencia">
-            <div className="dlg-section-head">
-              <h3>Apariencia</h3>
-            </div>
-            <ThemeGallery value={theme} onChange={setTheme} />
-          </section>
+        <div className="settings-layout">
+          <div className="settings-nav" role="tablist" aria-orientation="vertical" aria-label="Apartados de ajustes" onKeyDown={onNavKey}>
+            {SETTINGS_SECTIONS.map((s) => (
+              <button
+                key={s.id}
+                ref={(el) => { tabRefs.current[s.id] = el; }}
+                id={`settings-tab-${s.id}`}
+                role="tab"
+                type="button"
+                className="settings-tab"
+                aria-selected={section === s.id}
+                aria-controls="settings-panel"
+                tabIndex={section === s.id ? 0 : -1}
+                onClick={() => select(s.id)}
+              >
+                {s.label}
+              </button>
+            ))}
+          </div>
 
+          <div
+            ref={panelRef}
+            className="settings-panel"
+            id="settings-panel"
+            role="tabpanel"
+            tabIndex={0}
+            aria-labelledby={`settings-tab-${section}`}
+          >
+            <header className="settings-panel-head">
+              <h3>{active.label}</h3>
+              <p>{active.description}</p>
+            </header>
+
+            {section === "apariencia" && <ThemeGallery value={theme} onChange={setTheme} />}
+
+            {section === "pantallas" && (
+              <>
           <section className="dlg-section">
-            <div className="dlg-section-head">
-              <h3>Automatización</h3>
-            </div>
             <div className="dlg-card">
               <label className="toggle">
                 <span className="toggle-text">
@@ -309,8 +373,6 @@ export function SettingsDialog({ onClose, autoOn, onRequestAuto, onRestore, chan
             </div>
           </section>
 
-          <UpdatesSection {...upd} />
-
           <section className="dlg-section">
             <div className="dlg-section-head">
               <h3>Monitores recordados</h3>
@@ -334,10 +396,14 @@ export function SettingsDialog({ onClose, autoOn, onRequestAuto, onRestore, chan
             )}
           </section>
 
+              </>
+            )}
+
+            {section === "actualizaciones" && <UpdatesSection {...upd} />}
+
+            {section === "acerca" && (
+              <>
           <section className="dlg-section">
-            <div className="dlg-section-head">
-              <h3>Acerca de / Sistema</h3>
-            </div>
             <div className="dlg-card">
               <dl className="about-list">
                 <dt>Display00</dt>
@@ -374,7 +440,11 @@ export function SettingsDialog({ onClose, autoOn, onRequestAuto, onRestore, chan
             </div>
           </section>
 
-          {error && <p className="dlg-error">{error}</p>}
+              </>
+            )}
+
+            {error && <p className="dlg-error">{error}</p>}
+          </div>
         </div>
 
         <div className="dlg-foot">

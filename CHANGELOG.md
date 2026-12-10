@@ -3,6 +3,13 @@
 Todos los cambios relevantes de Display00 se documentan en este archivo.
 El formato sigue [Keep a Changelog](https://keepachangelog.com/es-ES/1.1.0/).
 
+## [0.4.6] - 2026-12-10
+
+### Novedades
+
+- Ajustes ahora se organiza en apartados (Apariencia, Pantallas, Actualizaciones y Acerca de) con una barra lateral, para encontrar cada opción sin desplazarte por una lista larga.
+- Ajustes recuerda el último apartado que abriste y vuelve a él la próxima vez.
+
 ## [0.4.5] - 2026-12-10
 
 ### Correcciones
