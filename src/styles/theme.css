@@ -30,57 +30,57 @@
   --t: .18s;
 
   /* Marca (igual en ambos temas) */
-  --brand-1: #7c9cff;
-  --brand-2: #a78bfa;
+  --brand-1: #e6e6e6;
+  --brand-2: #a8a8a8;
 }
 
 /* ---------------------------------------------------------------- Oscuro */
 :root {
   color-scheme: dark;
 
-  --bg: #0d0f13;
-  --bg-canvas: #0b0d11;
-  --surface: #14171c;
-  --surface-2: #1a1e25;
-  --surface-3: #21262f;
+  --bg: #0b0b0b;
+  --bg-canvas: #080808;
+  --surface: #141414;
+  --surface-2: #1b1b1b;
+  --surface-3: #232323;
   --hover: rgba(255, 255, 255, .05);
   --active: rgba(255, 255, 255, .08);
 
-  --border: #232833;
-  --border-strong: #313847;
+  --border: #262626;
+  --border-strong: #383838;
   --divider: rgba(255, 255, 255, .06);
 
-  --text: #e8eaef;
-  --text-2: #b3b9c6;
-  --muted: #7f8798;
+  --text: #ececec;
+  --text-2: #b8b8b8;
+  --muted: #8c8c8c;
 
-  --accent: #7c9cff;
-  --accent-hover: #93adff;
-  --accent-fg: #0a0c12;
-  --accent-soft: rgba(124, 156, 255, .12);
-  --accent-ring: rgba(124, 156, 255, .35);
+  --accent: #e6e6e6;
+  --accent-hover: #ffffff;
+  --accent-fg: #0b0b0b;
+  --accent-soft: rgba(230, 230, 230, .14);
+  --accent-ring: rgba(230, 230, 230, .4);
 
-  --success: #4ade80;
-  --success-soft: rgba(74, 222, 128, .12);
-  --warning: #fbbf24;
-  --warning-soft: rgba(251, 191, 36, .1);
-  --warning-border: rgba(251, 191, 36, .25);
-  --danger: #f87171;
-  --danger-soft: rgba(248, 113, 113, .1);
-  --danger-border: rgba(248, 113, 113, .3);
+  --success: #6cbf8a;
+  --success-soft: rgba(108, 191, 138, .12);
+  --warning: #d6b25e;
+  --warning-soft: rgba(214, 178, 94, .12);
+  --warning-border: rgba(214, 178, 94, .3);
+  --danger: #e07b7b;
+  --danger-soft: rgba(224, 123, 123, .1);
+  --danger-border: rgba(224, 123, 123, .3);
 
-  --track: #353c4a;
+  --track: #3a3a3a;
   --thumb: #ffffff;
 
   --grid: rgba(255, 255, 255, .035);
-  --canvas-glow: rgba(124, 156, 255, .06);
-  --monitor-bg: linear-gradient(165deg, #252b37 0%, #1a1e27 100%);
-  --monitor-border: #3a4254;
+  --canvas-glow: rgba(230, 230, 230, .07);
+  --monitor-bg: linear-gradient(165deg, #232323 0%, #1b1b1b 100%);
+  --monitor-border: #404040;
   --monitor-gloss: rgba(255, 255, 255, .05);
-  --mirror-bg: linear-gradient(165deg, rgba(124, 156, 255, .2), rgba(167, 139, 250, .14));
+  --mirror-bg: linear-gradient(165deg, rgba(230, 230, 230, .2), rgba(168, 168, 168, .14));
 
-  --code-bg: #0a0c10;
-  --backdrop: rgba(5, 7, 10, .62);
+  --code-bg: #080808;
+  --backdrop: rgba(8, 8, 8, .66);
 
   --shadow-sm: 0 1px 2px rgba(0, 0, 0, .4);
   --shadow-md: 0 6px 18px rgba(0, 0, 0, .35);

@@ -7,10 +7,19 @@ export type ThemeChoice = "system" | string;
 export type Theme = ThemeChoice;
 
 const KEY = "display00.theme";
+const MIGRATED_KEY = "display00.themeMigrated";
 const media = () => window.matchMedia("(prefers-color-scheme: dark)");
 
 export function storedTheme(): ThemeChoice {
-  const t = localStorage.getItem(KEY);
+  let t = localStorage.getItem(KEY);
+  // Migración única: "medianoche" venía de la migración automática de "dark" (0.4.3).
+  if (localStorage.getItem(MIGRATED_KEY) !== "2") {
+    if (t === "medianoche") {
+      t = "grafito";
+      localStorage.setItem(KEY, t);
+    }
+    localStorage.setItem(MIGRATED_KEY, "2");
+  }
   if (t === "dark") return DEFAULT_DARK;
   if (t === "light") return DEFAULT_LIGHT;
   return t && getTheme(t) ? t : "system";

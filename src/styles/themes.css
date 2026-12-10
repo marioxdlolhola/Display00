@@ -239,3 +239,7 @@ body::before {
 @media (prefers-reduced-motion: reduce) {
   body::before, body::after { animation: none !important; transition: none !important; }
 }
+
+/* Grafito: el logotipo (degradado azul-violeta) se muestra en grises. */
+[data-theme="grafito"] .logo,
+[data-theme="grafito"] .ob-logo { filter: grayscale(1) brightness(.6) contrast(1.1); }

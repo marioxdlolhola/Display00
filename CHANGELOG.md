@@ -3,6 +3,14 @@
 Todos los cambios relevantes de Display00 se documentan en este archivo.
 El formato sigue [Keep a Changelog](https://keepachangelog.com/es-ES/1.1.0/).
 
+## [0.4.4] - 2026-12-10
+
+### Novedades
+
+- Nuevo tema Grafito: negro y grises neutros, sin ningún tono azul. Pasa a ser el oscuro por defecto.
+- Medianoche sigue disponible en la galería de Ajustes → Apariencia.
+- Quien usaba el oscuro anterior pasa a Grafito automáticamente, una sola vez; después puedes volver a Medianoche cuando quieras.
+
 ## [0.4.3] - 2026-12-10
 
 ### Novedades

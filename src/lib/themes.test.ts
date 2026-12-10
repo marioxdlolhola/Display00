@@ -53,7 +53,12 @@ for (const c of cats) check(THEMES.some((t) => t.category === c), `categoría ${
 // Valores por defecto
 check(getTheme(DEFAULT_DARK)?.scheme === "dark", "DEFAULT_DARK existe y es oscuro");
 check(getTheme(DEFAULT_LIGHT)?.scheme === "light", "DEFAULT_LIGHT existe y es claro");
-check(DEFAULT_DARK === "medianoche" && DEFAULT_LIGHT === "claro", "ids por defecto medianoche/claro");
+check(DEFAULT_DARK === "grafito" && DEFAULT_LIGHT === "claro", "ids por defecto grafito/claro");
+check(DEFAULT_DARK === "grafito", "DEFAULT_DARK === grafito");
+check(getTheme("grafito")?.scheme === "dark", "grafito existe y es oscuro");
+check(getTheme("grafito")?.category === "clasicos", "grafito es de categoría clasicos");
+check(THEMES[0].id === "grafito", "grafito es el primero de THEMES");
+check(getTheme("medianoche")?.scheme === "dark", "medianoche sigue existiendo y es oscuro");
 
 // contrast()
 const near = (a: number, b: number, e = 0.02) => Math.abs(a - b) <= e;
@@ -78,6 +83,42 @@ for (const t of THEMES) {
   }
 }
 
+// grafito: tokens neutros (saturación HSL <= 0.05) salvo danger/success/warning
+const colorRe = /^(#([0-9a-f]{3}|[0-9a-f]{6})|rgba?\([^)]*\))$/i;
+function toRgb(s: string): [number, number, number] | null {
+  const v = s.trim();
+  if (!colorRe.test(v)) return null;
+  if (v[0] === "#") {
+    const h = v.length === 4 ? [...v.slice(1)].map((c) => c + c).join("") : v.slice(1);
+    return [0, 2, 4].map((i) => parseInt(h.slice(i, i + 2), 16)) as [number, number, number];
+  }
+  const n = v.slice(v.indexOf("(") + 1, -1).split(/[,\s/]+/).filter(Boolean).slice(0, 3).map(Number);
+  return n.length === 3 && n.every((x) => Number.isFinite(x)) ? (n as [number, number, number]) : null;
+}
+function hslSaturation([r, g, b]: [number, number, number]): number {
+  const [R, G, B] = [r / 255, g / 255, b / 255];
+  const max = Math.max(R, G, B), min = Math.min(R, G, B), d = max - min;
+  if (d === 0) return 0;
+  const l = (max + min) / 2;
+  return d / (1 - Math.abs(2 * l - 1));
+}
+check(Math.abs(hslSaturation([128, 128, 128])) === 0, "hsl helper: gris -> s=0");
+check(near(hslSaturation([255, 0, 0]), 1, 1e-9), "hsl helper: rojo -> s=1");
+const grafito = getTheme("grafito");
+if (grafito) {
+  let checked = 0;
+  for (const k of COLOR_TOKENS) {
+    if (/^(danger|success|warning)/.test(k)) continue;
+    const rgb = toRgb(grafito.tokens[k] ?? "");
+    if (!rgb) continue; // degradado/sombra/otro: se omite
+    checked++;
+    const s = hslSaturation(rgb);
+    check(s <= 0.05, `grafito: token ${k} neutro (s<=0.05)`, `(${grafito.tokens[k]} s=${s.toFixed(3)})`);
+  }
+  check(checked > 0, "grafito: se comprobó algún token de color", String(checked));
+} else check(false, "grafito: tema existe para comprobar neutralidad");
+check(THEMES.some((t) => t.id === "grafito" && pairs.every(([a, b]) => !!t.tokens[a] && !!t.tokens[b])), "grafito define los tokens de los pares WCAG");
+
 // Sin nombres de franquicias
 const deny = ["Evangelion", "Naruto", "Pokémon", "Pokemon", "Zelda", "Mario", "Ghibli", "Cyberpunk 2077", "Star Wars", "Star Trek", "Matrix", "Dracula", "Castlevania", "Persona", "Final Fantasy", "Dark Souls", "Hollow Knight", "Genshin", "Sailor", "Gundam", "Totoro"];
 for (const t of THEMES) {
@@ -88,17 +129,35 @@ for (const t of THEMES) {
 
 // theme.ts: migración y resolución
 const { storedTheme, resolveTheme } = await import("./theme.ts");
+const FLAG = "display00.themeMigrated";
 store.clear();
 check(storedTheme() === "system", "sin valor guardado -> system");
 store.set("display00.theme", "dark");
-check(storedTheme() === DEFAULT_DARK, "legacy dark -> medianoche", String(storedTheme()));
+check(storedTheme() === "grafito", "legacy dark -> grafito", String(storedTheme()));
 store.set("display00.theme", "light");
-check(storedTheme() === DEFAULT_LIGHT, "legacy light -> claro", String(storedTheme()));
+check(storedTheme() === "claro", "legacy light -> claro", String(storedTheme()));
 store.set("display00.theme", "basura-desconocida");
 check(storedTheme() === "system", "valor desconocido -> system", String(storedTheme()));
 store.set("display00.theme", THEMES[0].id);
 check(storedTheme() === THEMES[0].id, "id de tema válido se conserva");
-check(resolveTheme("system", true).id === DEFAULT_DARK, "system + oscuro -> medianoche");
+
+// medianoche: migración única guardada por flag
+store.clear();
+store.set("display00.theme", "medianoche");
+check(storedTheme() === "grafito", "medianoche sin flag -> grafito", String(storedTheme()));
+check(store.get(FLAG) === "2", "migración establece flag themeMigrated=2", String(store.get(FLAG)));
+check(store.get("display00.theme") === "grafito" || storedTheme() === "grafito", "tras migrar sigue siendo grafito");
+store.clear();
+store.set(FLAG, "2");
+store.set("display00.theme", "medianoche");
+check(storedTheme() === "medianoche", "medianoche con flag -> medianoche", String(storedTheme()));
+for (const id of ids.filter((i) => i !== "medianoche")) {
+  store.clear();
+  store.set("display00.theme", id);
+  check(storedTheme() === id, `${id}: id sin migración se conserva`, String(storedTheme()));
+}
+store.clear();
+check(resolveTheme("system", true).id === "grafito", "system + oscuro -> grafito");
 check(resolveTheme("system", false).id === DEFAULT_LIGHT, "system + claro -> claro");
 check(resolveTheme("no-existe" as never, true).id === DEFAULT_DARK, "desconocido + oscuro -> por defecto oscuro");
 check(resolveTheme("no-existe" as never, false).id === DEFAULT_LIGHT, "desconocido + claro -> por defecto claro");

@@ -28,7 +28,7 @@ export interface ThemeDef {
   decor?: string;
 }
 
-export const DEFAULT_DARK = "medianoche";
+export const DEFAULT_DARK = "grafito";
 export const DEFAULT_LIGHT = "claro";
 
 /* ------------------------------------------------------------- Contraste */
@@ -165,6 +165,12 @@ const P = (
 ): Palette => ({ bg, canvas, surface, s2, s3, border, borderStrong, text, text2, muted, accent, accentHover, accentFg, success, warning, danger, brand1, brand2 });
 
 export const THEMES: readonly ThemeDef[] = [
+  {
+    id: "grafito", name: "Grafito", description: "Negro y grises neutros, sin tonos azules.", category: "clasicos", scheme: "dark",
+    tokens: build("dark", P("#0b0b0b", "#080808", "#141414", "#1b1b1b", "#232323", "#262626", "#383838",
+      "#ececec", "#b8b8b8", "#8c8c8c", "#e6e6e6", "#ffffff", "#0b0b0b", "#6cbf8a", "#d6b25e", "#e07b7b", "#e6e6e6", "#a8a8a8"),
+      { "track": "#3a3a3a", "monitor-border": "#404040" }),
+  },
   { id: "medianoche", name: "Medianoche", description: "El oscuro de siempre, sobrio y azulado.", category: "clasicos", scheme: "dark", tokens: MEDIANOCHE },
   { id: "claro", name: "Claro", description: "Limpio y luminoso para el día.", category: "clasicos", scheme: "light", tokens: CLARO },
   {
