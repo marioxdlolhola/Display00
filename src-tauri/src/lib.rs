@@ -1,3 +1,5 @@
+mod watch;
+
 use display00_core::ipc::Hyprland;
 use display00_core::settings::Settings;
 use display00_core::{Monitor, config, lid, profiles, service};
@@ -27,7 +29,16 @@ struct LidStatus {
 /// Monitores detectados por Hyprland.
 #[tauri::command]
 async fn get_monitors() -> Result<Vec<Monitor>, String> {
-    Hyprland::discover()?.monitors()
+    physical_monitors()
+}
+
+/// Monitores reales (sin salidas virtuales), que son los que muestra la app.
+pub(crate) fn physical_monitors() -> Result<Vec<Monitor>, String> {
+    Ok(Hyprland::discover()?
+        .monitors()?
+        .into_iter()
+        .filter(|m| !m.is_virtual())
+        .collect())
 }
 
 /// Genera (sin escribir nada) la configuración para la disposición indicada.
@@ -261,6 +272,10 @@ async fn revert_apply(state: State<'_, PendingState>) -> Result<(), String> {
 pub fn run() {
     tauri::Builder::default()
         .manage(PendingState::default())
+        .setup(|app| {
+            watch::spawn(app.handle().clone());
+            Ok(())
+        })
         .invoke_handler(tauri::generate_handler![
             get_monitors,
             preview_config,

@@ -1,3 +1,4 @@
+import type { ReactNode } from "react";
 import { isInternal, type Monitor } from "../lib/types";
 import { LidCard } from "./LidCard";
 
@@ -19,113 +20,208 @@ const TRANSFORMS = [
 
 const SCALES = [0.5, 0.75, 1, 1.25, 1.5, 1.6, 1.75, 2, 2.5, 3];
 
-function parseMode(mode: string) {
-  const m = mode.match(/^(\d+)x(\d+)@([\d.]+)Hz$/);
-  if (!m) return null;
-  return { width: +m[1], height: +m[2], refreshRate: +m[3] };
+interface Mode {
+  width: number;
+  height: number;
+  refreshRate: number;
+}
+
+function parseModes(list: string[]): Mode[] {
+  return list.flatMap((s) => {
+    const m = s.match(/^(\d+)x(\d+)@([\d.]+)Hz$/);
+    return m ? [{ width: +m[1], height: +m[2], refreshRate: +m[3] }] : [];
+  });
+}
+
+const resKey = (w: number, h: number) => `${w}x${h}`;
+
+/** Nombre legible: "AOC 25G3ZM" en vez de "HDMI-A-1". */
+export function friendlyName(m: Monitor) {
+  if (isInternal(m)) return "Pantalla del portátil";
+  const name = [m.make, m.model].filter(Boolean).join(" ").trim();
+  return name || m.name;
+}
+
+function Section({ title, children }: { title: string; children: ReactNode }) {
+  return (
+    <section className="panel-section">
+      <h3 className="section-title">{title}</h3>
+      {children}
+    </section>
+  );
+}
+
+function Switch({
+  label,
+  hint,
+  checked,
+  onChange,
+}: {
+  label: string;
+  hint?: string;
+  checked: boolean;
+  onChange: (v: boolean) => void;
+}) {
+  return (
+    <label className="toggle">
+      <span className="toggle-text">
+        <strong>{label}</strong>
+        {hint && <small>{hint}</small>}
+      </span>
+      <input type="checkbox" checked={checked} onChange={(e) => onChange(e.target.checked)} />
+      <span className="toggle-track" />
+    </label>
+  );
 }
 
 export function MonitorPanel({ monitor: m, onChange }: Props) {
-  const current = `${m.width}x${m.height}@${m.refreshRate.toFixed(2)}Hz`;
-  const modes = m.availableModes.includes(current)
-    ? m.availableModes
-    : [current, ...m.availableModes];
+  const modes = parseModes(m.availableModes);
+  if (!modes.some((md) => md.width === m.width && md.height === m.height)) {
+    modes.unshift({ width: m.width, height: m.height, refreshRate: m.refreshRate });
+  }
+
+  // Resoluciones únicas, de mayor a menor.
+  const resolutions = [...new Map(modes.map((md) => [resKey(md.width, md.height), md])).values()]
+    .sort((a, b) => b.width * b.height - a.width * a.height);
+
+  // Tasas de refresco disponibles para la resolución actual, de mayor a menor.
+  const rates = [
+    ...new Set(
+      modes
+        .filter((md) => md.width === m.width && md.height === m.height)
+        .map((md) => md.refreshRate.toFixed(2)),
+    ),
+  ].sort((a, b) => +b - +a);
+  const currentRate = m.refreshRate.toFixed(2);
+  if (!rates.includes(currentRate)) rates.unshift(currentRate);
+
+  const changeResolution = (key: string) => {
+    const [w, h] = key.split("x").map(Number);
+    // Al cambiar de resolución, la tasa de refresco más alta disponible.
+    const best = Math.max(
+      ...modes.filter((md) => md.width === w && md.height === h).map((md) => md.refreshRate),
+    );
+    onChange({ width: w, height: h, refreshRate: best });
+  };
+
+  const maxPixels = resolutions[0] ? resolutions[0].width * resolutions[0].height : 0;
+  const maxRate = Math.max(...rates.map(Number));
 
   return (
     <aside className="panel">
-      <header>
-        <h2>{m.name}</h2>
-        <p className="muted">{m.description}</p>
+      <header className="panel-head">
+        <div className="panel-title">
+          <h2>{friendlyName(m)}</h2>
+          <span className={`chip ${m.disabled ? "chip-off" : ""}`}>
+            {m.disabled ? "Desactivado" : "Activo"}
+          </span>
+        </div>
+        <p className="muted">
+          {m.name}
+          {m.serial ? ` · nº de serie ${m.serial}` : ""}
+        </p>
       </header>
 
-      <label className="switch">
-        <input
-          type="checkbox"
-          checked={!m.disabled}
-          onChange={(e) => onChange({ disabled: !e.target.checked })}
-        />
-        <span>Activo</span>
-      </label>
+      <Switch
+        label="Usar esta pantalla"
+        checked={!m.disabled}
+        onChange={(v) => onChange({ disabled: !v })}
+      />
 
-      <div className="field">
-        <span>Modo</span>
-        <select
-          value={current}
-          onChange={(e) => {
-            const p = parseMode(e.target.value);
-            if (p) onChange(p);
-          }}
-        >
-          {modes.map((md) => (
-            <option key={md}>{md}</option>
-          ))}
-        </select>
-      </div>
-
-      <div className="row">
-        <div className="field">
-          <span>X</span>
-          <input
-            type="number"
-            value={m.x}
-            onChange={(e) => onChange({ x: +e.target.value })}
+      <fieldset className="panel-body" disabled={m.disabled}>
+        <Section title="Imagen">
+          <div className="field">
+            <span>Resolución</span>
+            <select
+              value={resKey(m.width, m.height)}
+              onChange={(e) => changeResolution(e.target.value)}
+            >
+              {resolutions.map((r) => (
+                <option key={resKey(r.width, r.height)} value={resKey(r.width, r.height)}>
+                  {r.width} × {r.height}
+                  {r.width * r.height === maxPixels ? "  (máxima)" : ""}
+                </option>
+              ))}
+            </select>
+          </div>
+          <div className="field">
+            <span>Frecuencia de actualización</span>
+            <select
+              value={currentRate}
+              onChange={(e) => onChange({ refreshRate: +e.target.value })}
+            >
+              {rates.map((r) => (
+                <option key={r} value={r}>
+                  {Math.round(+r * 100) / 100} Hz{+r === maxRate ? "  (máxima)" : ""}
+                </option>
+              ))}
+            </select>
+          </div>
+          <div className="row">
+            <div className="field">
+              <span>Escala</span>
+              <select value={m.scale} onChange={(e) => onChange({ scale: +e.target.value })}>
+                {(SCALES.includes(m.scale) ? SCALES : [m.scale, ...SCALES]).map((s) => (
+                  <option key={s} value={s}>
+                    {Math.round(s * 100)} %
+                  </option>
+                ))}
+              </select>
+            </div>
+            <div className="field">
+              <span>Rotación</span>
+              <select
+                value={m.transform}
+                onChange={(e) => onChange({ transform: +e.target.value })}
+              >
+                {TRANSFORMS.map((t, i) => (
+                  <option key={i} value={i}>
+                    {t}
+                  </option>
+                ))}
+              </select>
+            </div>
+          </div>
+          <Switch
+            label="Frecuencia variable (VRR)"
+            hint="Adaptive Sync / FreeSync. Reduce los tirones en juegos y vídeo."
+            checked={m.vrr}
+            onChange={(v) => onChange({ vrr: v })}
           />
-        </div>
-        <div className="field">
-          <span>Y</span>
-          <input
-            type="number"
-            value={m.y}
-            onChange={(e) => onChange({ y: +e.target.value })}
-          />
-        </div>
-      </div>
+        </Section>
 
-      <div className="row">
-        <div className="field">
-          <span>Escala</span>
-          <select value={m.scale} onChange={(e) => onChange({ scale: +e.target.value })}>
-            {(SCALES.includes(m.scale) ? SCALES : [m.scale, ...SCALES]).map((s) => (
-              <option key={s} value={s}>
-                {s}
-              </option>
-            ))}
-          </select>
-        </div>
-        <div className="field">
-          <span>Rotación</span>
-          <select
-            value={m.transform}
-            onChange={(e) => onChange({ transform: +e.target.value })}
-          >
-            {TRANSFORMS.map((t, i) => (
-              <option key={i} value={i}>
-                {t}
-              </option>
-            ))}
-          </select>
-        </div>
-      </div>
-
-      <label className="switch">
-        <input
-          type="checkbox"
-          checked={m.vrr}
-          onChange={(e) => onChange({ vrr: e.target.checked })}
-        />
-        <span>VRR (Adaptive Sync)</span>
-      </label>
+        <Section title="Posición">
+          <div className="row">
+            <div className="field">
+              <span>X</span>
+              <input type="number" value={m.x} onChange={(e) => onChange({ x: +e.target.value })} />
+            </div>
+            <div className="field">
+              <span>Y</span>
+              <input type="number" value={m.y} onChange={(e) => onChange({ y: +e.target.value })} />
+            </div>
+          </div>
+          <p className="hint">También puedes arrastrar la pantalla en el lienzo.</p>
+        </Section>
+      </fieldset>
 
       {isInternal(m) && <LidCard />}
 
-      <dl className="meta">
-        <dt>Fabricante</dt>
-        <dd>{m.make || "—"}</dd>
-        <dt>Modelo</dt>
-        <dd>{m.model || "—"}</dd>
-        <dt>Serie</dt>
-        <dd>{m.serial || "—"}</dd>
-      </dl>
+      <details className="meta-details">
+        <summary>Información del monitor</summary>
+        <dl className="meta">
+          <dt>Conector</dt>
+          <dd>{m.name}</dd>
+          <dt>Fabricante</dt>
+          <dd>{m.make || "—"}</dd>
+          <dt>Modelo</dt>
+          <dd>{m.model || "—"}</dd>
+          <dt>Nº de serie</dt>
+          <dd>{m.serial || "—"}</dd>
+          <dt>Modos</dt>
+          <dd>{m.availableModes.length}</dd>
+        </dl>
+      </details>
     </aside>
   );
 }

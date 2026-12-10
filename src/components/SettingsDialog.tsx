@@ -1,9 +1,87 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { forgetMonitor, getSettings, knownMonitors, setAutoConfigure } from "../lib/api";
 import type { KnownMonitor, Settings } from "../lib/types";
+import { IconMonitor } from "./icons";
+import "./dialogs.css";
 
 interface Props {
   onClose: () => void;
+}
+
+const IconClose = () => (
+  <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round">
+    <path d="M18 6 6 18M6 6l12 12" />
+  </svg>
+);
+
+/** "AOC 25G3ZM WKRQ9HA002046" → nombre "AOC 25G3ZM" y nº de serie aparte (heurística:
+ *  el último bloque es la serie si es largo y alfanumérico). */
+function splitId(id: string): { name: string; serial: string | null } {
+  const base = id.replace(/ @\S+$/, "");
+  const parts = base.split(" ");
+  const last = parts[parts.length - 1];
+  if (parts.length >= 3 && /^[A-Z0-9]{6,}$/i.test(last) && /\d/.test(last)) {
+    return { name: parts.slice(0, -1).join(" "), serial: last };
+  }
+  return { name: base, serial: null };
+}
+
+function MemoryItem({ k, onForget }: { k: KnownMonitor; onForget: () => void }) {
+  const [armed, setArmed] = useState(false);
+  const timer = useRef<number | undefined>(undefined);
+  useEffect(() => () => clearTimeout(timer.current), []);
+
+  const click = () => {
+    if (armed) {
+      onForget();
+      return;
+    }
+    setArmed(true);
+    timer.current = window.setTimeout(() => setArmed(false), 3000);
+  };
+
+  const { name, serial } = splitId(k.id);
+  const c = k.conf;
+
+  return (
+    <li className={`mem-item ${k.connected ? "" : "offline"}`}>
+      <span className="mem-icon">
+        <IconMonitor />
+      </span>
+      <div className="mem-main">
+        <div className="mem-title">
+          <strong title={k.id}>{name}</strong>
+          {serial && <span className="mem-serial">S/N {serial}</span>}
+          <span className={`mem-state ${k.connected ? "on" : ""}`}>
+            {k.connected ? "Conectado" : "Desconectado"}
+          </span>
+        </div>
+        <div className="mem-chips">
+          <span className="mem-chip">
+            {c.width}×{c.height}
+          </span>
+          <span className="mem-chip">{Math.round(c.refresh)} Hz</span>
+          {c.scale !== 1 && <span className="mem-chip">Escala {c.scale}</span>}
+          {c.vrr && <span className="mem-chip">VRR</span>}
+          {k.position && (
+            <span className="mem-chip">
+              X {k.position.x} · Y {k.position.y}
+            </span>
+          )}
+          <span className="mem-chip">
+            {k.profiles} {k.profiles === 1 ? "disposición" : "disposiciones"}
+          </span>
+        </div>
+      </div>
+      <button
+        className={`mem-forget ${armed ? "armed" : ""}`}
+        onClick={click}
+        title="La próxima vez que se conecte se tratará como un monitor nuevo"
+      >
+        {armed ? "¿Seguro?" : "Olvidar"}
+      </button>
+    </li>
+  );
 }
 
 export function SettingsDialog({ onClose }: Props) {
@@ -17,6 +95,12 @@ export function SettingsDialog({ onClose }: Props) {
     knownMonitors().then(setKnown).catch((e) => setError(String(e)));
   };
   useEffect(load, []);
+
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => e.key === "Escape" && onClose();
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [onClose]);
 
   const toggleAuto = async (enabled: boolean) => {
     setBusy(true);
@@ -39,70 +123,88 @@ export function SettingsDialog({ onClose }: Props) {
     }
   };
 
+  const connected = known.filter((k) => k.connected).length;
+
   return (
-    <div className="modal-backdrop" onClick={onClose}>
-      <div className="modal settings" onClick={(e) => e.stopPropagation()}>
-        <header>
-          <h2>Ajustes</h2>
-        </header>
-
-        <div className="settings-body">
-          {settings && (
-            <label className={`toggle ${busy ? "busy" : ""}`}>
-              <span className="toggle-text">
-                <strong>Configurar los monitores al conectarlos</strong>
-                <small>
-                  Cada monitor recupera su resolución, refresco y escala, y cada combinación
-                  de monitores su disposición. Un monitor nuevo arranca a su máxima
-                  resolución y tasa de refresco.
-                </small>
-              </span>
-              <input
-                type="checkbox"
-                checked={settings.autoConfigure}
-                disabled={busy}
-                onChange={(e) => toggleAuto(e.target.checked)}
-              />
-              <span className="toggle-track" />
-            </label>
-          )}
-
-          <section>
-            <h3 className="section-title">Monitores recordados</h3>
-            {known.length === 0 && (
-              <p className="muted">Todavía no hay ninguno: se irán guardando al conectarlos.</p>
-            )}
-            <ul className="known">
-              {known.map((k) => (
-                <li key={k.id}>
-                  <span className={`dot ${k.connected ? "on" : ""}`} />
-                  <div className="known-text">
-                    <strong>{k.id}</strong>
-                    <small>
-                      {k.conf.width}×{k.conf.height} @ {Math.round(k.conf.refresh)} Hz · escala{" "}
-                      {k.conf.scale}
-                      {k.conf.vrr ? " · VRR" : ""}
-                      {k.position ? ` · posición ${k.position.x}, ${k.position.y}` : ""} ·{" "}
-                      {k.profiles} disposición
-                      {k.profiles === 1 ? "" : "es"}
-                    </small>
-                  </div>
-                  <button className="ghost" onClick={() => forget(k.id)} title="La próxima vez se tratará como nuevo">
-                    Olvidar
-                  </button>
-                </li>
-              ))}
-            </ul>
-          </section>
-
-          {error && <p className="warn">{error}</p>}
+    <div className="dlg-backdrop" onClick={onClose}>
+      <div
+        className="dlg"
+        style={{ width: "min(640px, 94vw)" }}
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby="settings-title"
+        onClick={(e) => e.stopPropagation()}
+      >
+        <div className="dlg-head">
+          <div>
+            <h2 id="settings-title">Ajustes</h2>
+            <p>Comportamiento automático y monitores que Display00 recuerda.</p>
+          </div>
+          <button className="dlg-close" onClick={onClose} aria-label="Cerrar" title="Cerrar (Esc)">
+            <IconClose />
+          </button>
         </div>
 
-        <footer>
+        <div className="dlg-body">
+          <section className="dlg-section">
+            <div className="dlg-section-head">
+              <h3>Automatización</h3>
+            </div>
+            <div className="dlg-card">
+              <label className={`toggle ${busy ? "busy" : ""}`}>
+                <span className="toggle-text">
+                  <strong>Configurar los monitores al conectarlos</strong>
+                  <small>
+                    Cada monitor recupera su resolución, refresco, escala y posición, y cada
+                    combinación de monitores su disposición. Un monitor nuevo arranca a su
+                    máxima resolución y tasa de refresco.
+                  </small>
+                </span>
+                <input
+                  type="checkbox"
+                  checked={settings?.autoConfigure ?? false}
+                  disabled={busy || !settings}
+                  onChange={(e) => toggleAuto(e.target.checked)}
+                />
+                <span className="toggle-track" />
+              </label>
+            </div>
+          </section>
+
+          <section className="dlg-section">
+            <div className="dlg-section-head">
+              <h3>Monitores recordados</h3>
+              {known.length > 0 && (
+                <span className="dlg-count">
+                  {known.length} en total · {connected} conectado{connected === 1 ? "" : "s"}
+                </span>
+              )}
+            </div>
+            {known.length === 0 ? (
+              <div className="mem-empty">
+                <IconMonitor />
+                Todavía no hay ninguno. Se irán guardando al conectarlos o al confirmar cambios.
+              </div>
+            ) : (
+              <ul className="mem-list">
+                {known.map((k) => (
+                  <MemoryItem key={k.id} k={k} onForget={() => forget(k.id)} />
+                ))}
+              </ul>
+            )}
+          </section>
+
+          {error && <p className="dlg-error">{error}</p>}
+        </div>
+
+        <div className="dlg-foot">
+          <span className="dlg-hint">
+            Se guarda al momento · <kbd>Esc</kbd> para cerrar
+          </span>
           <button className="primary" onClick={onClose}>
-            Cerrar
+            Listo
           </button>
-        </footer>
+        </div>
       </div>
     </div>
   );

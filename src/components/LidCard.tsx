@@ -1,4 +1,5 @@
 import { useEffect, useState } from "react";
+import { listen } from "@tauri-apps/api/event";
 import { getSettings, lidStatus, saveSettings, setLidMode } from "../lib/api";
 import type { LidStatus, Settings } from "../lib/types";
 
@@ -13,8 +14,13 @@ export function LidCard() {
     const load = () => lidStatus().then(setStatus).catch((e) => setError(String(e)));
     load();
     getSettings().then(setSettings).catch((e) => setError(String(e)));
-    const t = setInterval(load, 2000); // refleja la tapa y el servicio en vivo
-    return () => clearInterval(t);
+    // La tapa llega al instante por evento; el estado del servicio, cada pocos segundos.
+    const un = listen("lid-changed", load);
+    const t = setInterval(load, 5000);
+    return () => {
+      clearInterval(t);
+      un.then((f) => f());
+    };
   }, []);
 
   if (!status || !status.lid) return null;

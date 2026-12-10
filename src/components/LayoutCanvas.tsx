@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { logicalSize, type Monitor } from "../lib/types";
+import { friendlyName } from "./MonitorPanel";
 
 interface Props {
   monitors: Monitor[];
@@ -87,6 +88,13 @@ export function LayoutCanvas({ monitors, selected, onSelect, onMove }: Props) {
       onPointerLeave={() => (drag.current = null)}
     >
       <div className="canvas-grid" />
+      {monitors.length === 0 ? (
+        <p className="canvas-empty">No se detecta ninguna pantalla</p>
+      ) : (
+        <p className="canvas-hint">
+          Arrastra las pantallas para colocarlas · los bordes se ajustan solos
+        </p>
+      )}
       {monitors.map((m) => {
         const { w, h } = logicalSize(m);
         return (
@@ -113,10 +121,13 @@ export function LayoutCanvas({ monitors, selected, onSelect, onMove }: Props) {
               drag.current = { id: m.id, dx: p.x - m.x, dy: p.y - m.y };
             }}
           >
-            <span className="monitor-name">{m.name}</span>
+            <span className="monitor-name">{friendlyName(m)}</span>
             <span className="monitor-info">
-              {m.width}×{m.height} @ {m.refreshRate.toFixed(0)} Hz
+              {m.disabled
+                ? "Desactivada"
+                : `${m.width}×${m.height} · ${Math.round(m.refreshRate)} Hz`}
             </span>
+            <span className="monitor-port">{m.name}</span>
             <span className="monitor-pos">
               {m.x}, {m.y}
             </span>

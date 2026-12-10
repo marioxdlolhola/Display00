@@ -49,8 +49,13 @@ impl Monitor {
     }
 
     /// Salidas virtuales que Hyprland crea cuando no hay ninguna física.
+    /// Salidas virtuales (headless, fallback, escritorio remoto...): no tienen conector
+    /// físico en `/sys/class/drm`.
     pub fn is_virtual(&self) -> bool {
-        self.name.starts_with("HEADLESS") || self.name.starts_with("FALLBACK")
+        self.name.starts_with("HEADLESS")
+            || self.name.starts_with("FALLBACK")
+            // En los tests no se consulta el hardware de la máquina.
+            || (!cfg!(test) && !connector_exists(&self.name))
     }
 
     /// Identificador estable para reglas de monitor (como nwg-displays): `desc:<descripción>`.
@@ -65,4 +70,18 @@ impl Monitor {
     pub fn mode(&self) -> String {
         format!("{}x{}@{:.2}", self.width, self.height, self.refresh_rate)
     }
+}
+
+/// ¿Existe un conector DRM físico con este nombre (`/sys/class/drm/cardN-<nombre>`)?
+/// Si no se puede leer sysfs, se asume que sí (mejor no ignorar un monitor real).
+fn connector_exists(name: &str) -> bool {
+    let Ok(dir) = std::fs::read_dir("/sys/class/drm") else {
+        return true;
+    };
+    dir.flatten().any(|e| {
+        e.file_name()
+            .to_str()
+            .and_then(|f| f.split_once('-'))
+            .is_some_and(|(card, conn)| card.starts_with("card") && conn == name)
+    })
 }

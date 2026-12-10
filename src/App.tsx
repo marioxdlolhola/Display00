@@ -1,8 +1,9 @@
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { listen } from "@tauri-apps/api/event";
 import { ConfirmDialog } from "./components/ConfirmDialog";
 import { LayoutCanvas } from "./components/LayoutCanvas";
-import { MonitorPanel } from "./components/MonitorPanel";
+import { friendlyName, MonitorPanel } from "./components/MonitorPanel";
+import { IconCode, IconLaptop, IconMonitor, IconRefresh, IconSettings } from "./components/icons";
 import { SettingsDialog } from "./components/SettingsDialog";
 import {
   applyMonitors,
@@ -11,16 +12,30 @@ import {
   previewConfig,
   revertApply,
 } from "./lib/api";
-import type { ConfigPreview, Monitor } from "./lib/types";
+import { isInternal, type ConfigPreview, type Monitor } from "./lib/types";
 import "./App.css";
 
 /** Campos que el usuario puede editar (para saber si hay cambios). */
 const editable = (m: Monitor) =>
   [m.width, m.height, m.refreshRate, m.x, m.y, m.scale, m.transform, m.disabled, m.vrr].join();
 
+const pickEditable = ({ width, height, refreshRate, x, y, scale, transform, disabled, vrr }: Monitor) =>
+  ({ width, height, refreshRate, x, y, scale, transform, disabled, vrr });
+
+/** Incorpora el estado real de Hyprland sin perder lo que el usuario está editando:
+ *  los monitores modificados (y no aplicados) conservan los valores del usuario. */
+function merge(current: Monitor[], original: Monitor[], next: Monitor[]): Monitor[] {
+  return next.map((n) => {
+    const c = current.find((m) => m.name === n.name);
+    const o = original.find((m) => m.name === n.name);
+    return c && o && editable(c) !== editable(o) ? { ...n, ...pickEditable(c) } : n;
+  });
+}
+
 export default function App() {
   const [monitors, setMonitors] = useState<Monitor[]>([]);
   const [original, setOriginal] = useState<Monitor[]>([]);
+  const originalRef = useRef<Monitor[]>([]);
   const [selected, setSelected] = useState<number | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [toast, setToast] = useState<string | null>(null);
@@ -35,6 +50,7 @@ export default function App() {
       const ms = await getMonitors();
       setMonitors(ms);
       setOriginal(ms);
+      originalRef.current = ms;
       setSelected((s) => s ?? ms.find((m) => m.focused)?.id ?? ms[0]?.id ?? null);
       setError(null);
     } catch (e) {
@@ -45,6 +61,25 @@ export default function App() {
   useEffect(() => {
     load();
   }, [load]);
+
+  // Tiempo real: el backend avisa cuando cambia algo en Hyprland.
+  useEffect(() => {
+    const un = listen<Monitor[]>("monitors-changed", (e) => {
+      const next = e.payload;
+      // Capturar el estado anterior ANTES: el actualizador de setMonitors se ejecuta más
+      // tarde, cuando originalRef ya apunta a `next`.
+      const prev = originalRef.current;
+      setMonitors((cur) => merge(cur, prev, next));
+      setOriginal(next);
+      originalRef.current = next;
+      setSelected((s) =>
+        next.some((m) => m.id === s) ? s : (next.find((m) => m.focused)?.id ?? next[0]?.id ?? null),
+      );
+    });
+    return () => {
+      un.then((f) => f());
+    };
+  }, []);
 
   // El backend revierte solo si no se confirma a tiempo.
   useEffect(() => {
@@ -116,26 +151,39 @@ export default function App() {
     <div className="app">
       <header className="topbar">
         <div className="brand">
-          <span className="logo">▣</span>
+          <span className="logo">
+            <IconMonitor />
+          </span>
           <h1>Display00</h1>
-          {dirty && <span className="chip chip-warn">Cambios sin aplicar</span>}
         </div>
+
+        <nav className="monitor-tabs" aria-label="Pantallas">
+          {monitors.map((m) => (
+            <button
+              key={m.id}
+              className={`tab ${m.id === selected ? "active" : ""} ${m.disabled ? "off" : ""}`}
+              onClick={() => setSelected(m.id)}
+              title={m.description}
+            >
+              {isInternal(m) ? <IconLaptop /> : <IconMonitor />}
+              <span>{friendlyName(m)}</span>
+            </button>
+          ))}
+        </nav>
+
         <div className="actions">
-          <button onClick={() => setShowSettings(true)} title="Ajustes">
-            Ajustes
-          </button>
-          <button onClick={load} title="Volver a leer los monitores de Hyprland">
-            Recargar
-          </button>
           <button
+            className="icon"
             onClick={async () => setPreview(await previewConfig(monitors))}
-            title="Ver la configuración generada sin aplicarla"
+            title="Ver la configuración generada"
           >
-            Ver configuración
+            <IconCode />
           </button>
-          {dirty && <button onClick={() => setMonitors(original)}>Descartar</button>}
-          <button className="primary" disabled={!dirty || busy} onClick={apply}>
-            {busy ? "Aplicando…" : "Aplicar cambios"}
+          <button className="icon" onClick={load} title="Volver a leer las pantallas">
+            <IconRefresh />
+          </button>
+          <button className="icon" onClick={() => setShowSettings(true)} title="Ajustes">
+            <IconSettings />
           </button>
         </div>
       </header>
@@ -157,6 +205,18 @@ export default function App() {
           <MonitorPanel monitor={current} onChange={(p) => update(current.id, p)} />
         )}
       </main>
+
+      {(dirty || busy) && (
+        <div className="action-bar">
+          <span>Tienes cambios sin aplicar</span>
+          <button onClick={() => setMonitors(original)} disabled={busy}>
+            Descartar
+          </button>
+          <button className="primary" disabled={busy} onClick={apply}>
+            {busy ? "Aplicando…" : "Aplicar cambios"}
+          </button>
+        </div>
+      )}
 
       {toast && <div className="toast">{toast}</div>}
 

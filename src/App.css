@@ -103,7 +103,8 @@ button.primary {
 }
 .panel h2 { margin: 0; font-size: 18px; }
 .muted { color: var(--muted); margin: 4px 0 0; font-size: 12px; }
-.field { display: flex; flex-direction: column; gap: 6px; flex: 1; min-width: 0; }
+.field { display: flex; flex-direction: column; gap: 6px; min-width: 0; }
+.row > .field { flex: 1; }
 .field > span { font-size: 12px; color: var(--muted); }
 .row { display: flex; gap: 10px; }
 .switch { display: flex; align-items: center; gap: 10px; cursor: pointer; }
@@ -224,3 +225,78 @@ button:disabled { opacity: .45; cursor: not-allowed; }
 .dot.on { background: #4ade80; box-shadow: 0 0 0 3px rgba(74,222,128,.15); }
 button.ghost { background: transparent; font-size: 12px; padding: 5px 10px; }
 button.ghost:hover { border-color: var(--danger); color: var(--danger); }
+
+/* ---------------------------------------------------------------------------
+   Reorganización: barra superior, panel por secciones, barra de acciones
+   --------------------------------------------------------------------------- */
+.topbar { gap: 16px; }
+.logo svg { width: 16px; height: 16px; }
+
+.monitor-tabs {
+  display: flex; gap: 4px; flex: 1; justify-content: center; min-width: 0;
+  overflow-x: auto; scrollbar-width: none;
+}
+.tab {
+  display: inline-flex; align-items: center; gap: 8px; white-space: nowrap;
+  background: transparent; border-color: transparent; color: var(--muted);
+  padding: 6px 12px; border-radius: 999px;
+}
+.tab:hover { color: var(--text); background: var(--surface-2); border-color: transparent; }
+.tab.active { color: var(--text); background: var(--surface-2); border-color: var(--border); }
+.tab.off span { text-decoration: line-through; opacity: .7; }
+
+button.icon {
+  display: grid; place-items: center; width: 34px; height: 34px; padding: 0;
+  background: transparent; border-color: transparent; color: var(--muted);
+}
+button.icon:hover { color: var(--text); background: var(--surface-2); border-color: var(--border); }
+
+/* Lienzo */
+.canvas-hint, .canvas-empty {
+  position: absolute; left: 0; right: 0; margin: 0; text-align: center;
+  color: var(--muted); font-size: 12px; pointer-events: none;
+}
+.canvas-hint { top: 14px; padding: 0 24px; opacity: .7; }
+.canvas-empty { top: 50%; font-size: 14px; }
+.monitor { padding: 8px; text-align: center; overflow: hidden; }
+.monitor-name { font-size: 14px; line-height: 1.2; }
+.monitor-port {
+  position: absolute; top: 8px; left: 10px; font-size: 10px; letter-spacing: .3px;
+  color: var(--muted);
+}
+
+/* Panel lateral */
+.panel { width: 340px; gap: 18px; }
+.panel-head { display: flex; flex-direction: column; gap: 4px; }
+.panel-title { display: flex; align-items: center; justify-content: space-between; gap: 10px; }
+.panel-title h2 { font-size: 17px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.chip-off { background: rgba(139,147,167,.15); color: var(--muted); }
+.panel-body {
+  display: flex; flex-direction: column; gap: 22px;
+  border: 0; margin: 0; padding: 0; min-width: 0;
+}
+.panel-body:disabled { opacity: .45; }
+.panel-section { display: flex; flex-direction: column; gap: 12px; }
+.panel-section .section-title { margin: 0; }
+.hint { margin: 0; font-size: 12px; color: var(--muted); }
+.panel select, .panel input[type="number"] { width: 100%; }
+
+.meta-details { border-top: 1px solid var(--border); padding-top: 12px; }
+.meta-details summary {
+  cursor: pointer; font-size: 12px; color: var(--muted); list-style: none; user-select: none;
+}
+.meta-details summary::before { content: "▸ "; }
+.meta-details[open] summary::before { content: "▾ "; }
+.meta-details .meta { border-top: 0; padding-top: 10px; }
+
+/* Barra de acciones flotante (solo con cambios) */
+.action-bar {
+  position: fixed; left: 50%; bottom: 22px; transform: translateX(calc(-50% - 170px));
+  display: flex; align-items: center; gap: 10px;
+  padding: 8px 8px 8px 16px; border-radius: 12px;
+  background: var(--surface); border: 1px solid var(--border);
+  box-shadow: 0 12px 32px rgba(0,0,0,.45);
+  animation: toast-in .2s ease-out;
+}
+.action-bar span { font-size: 13px; color: #fbbf24; margin-right: 6px; white-space: nowrap; }
+@keyframes toast-in { from { opacity: 0; translate: 0 8px; } }
