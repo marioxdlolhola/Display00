@@ -3,6 +3,19 @@
 Todos los cambios relevantes de Display00 se documentan en este archivo.
 El formato sigue [Keep a Changelog](https://keepachangelog.com/es-ES/1.1.0/).
 
+## [0.4.3] - 2026-12-10
+
+### Novedades
+
+- 14 temas ambientados en anime, series y juegos: Sakura, Mecha, Rōnin, Bosque espiritual, Espacio profundo, Neón urbano, Terminal, Mazmorra, Arcade synthwave, Pixel 8-bit, Vampiro y Hielo nórdico, además de Medianoche y Claro.
+- Galería con vista previa en Ajustes → Apariencia, con filtro por categoría y manejo completo con teclado.
+- Menú rápido de temas en la barra superior.
+- El tema que ya tenías (claro, oscuro o el del sistema) se migra automáticamente.
+
+### Mejoras
+
+- El tema se aplica antes de pintar la ventana, sin destello, y «Sistema» sigue en vivo al tema del escritorio.
+
 ## [0.4.2] - 2026-12-10
 
 ### Correcciones

@@ -16,7 +16,9 @@ import {
   IconSettings,
   IconSun,
 } from "./components/icons";
-import { THEME_LABEL, type Theme, useTheme } from "./lib/theme";
+import { useTheme } from "./lib/theme";
+import { getTheme } from "./lib/themes";
+import { ThemeQuickMenu } from "./components/ThemePicker";
 import { ShortcutsDialog } from "./components/ShortcutsDialog";
 import { DisableAutoDialog, EnableAutoDialog, RestoreDialog } from "./components/AutoConfigDialogs";
 import { NoHyprland } from "./components/NoHyprland";
@@ -65,8 +67,6 @@ function merge(current: Monitor[], original: Monitor[], next: Monitor[]): Monito
   });
 }
 
-const NEXT_THEME: Record<Theme, Theme> = { system: "light", light: "dark", dark: "system" };
-
 export default function App() {
   const [theme, setTheme] = useTheme();
   const [monitors, setMonitors] = useState<Monitor[]>([]);
@@ -89,6 +89,9 @@ export default function App() {
   const [pending, setPending] = useState<number | null>(null); // segundos para revertir
   const [busy, setBusy] = useState(false);
   const [showSettings, setShowSettings] = useState(false);
+  const [settingsSection, setSettingsSection] = useState<"apariencia" | "actualizaciones" | undefined>();
+  const [themeMenu, setThemeMenu] = useState(false);
+  const themeBtn = useRef<HTMLButtonElement>(null);
   const [sysInfo, setSysInfo] = useState<SystemInfo | null>(null);
   const [autoOn, setAutoOn] = useState<boolean | null>(null);
   const [upd, setUpd] = useState<UpdateStatus | null>(null);
@@ -449,7 +452,10 @@ export default function App() {
           {showUpdatePill(upd, autoUpdate) && (
             <button
               className="update-pill"
-              onClick={() => setShowSettings(true)}
+              onClick={() => {
+                setSettingsSection("actualizaciones");
+                setShowSettings(true);
+              }}
               title="Ver en Ajustes"
             >
               Nueva versión v{upd!.latest!.replace(/^v/, "")} disponible
@@ -497,14 +503,23 @@ export default function App() {
             <IconKeyboard />
           </button>
           <button
+            ref={themeBtn}
             className="icon"
-            onClick={() => setTheme(NEXT_THEME[theme])}
-            title={`Tema: ${THEME_LABEL[theme]} (cambiar a ${THEME_LABEL[NEXT_THEME[theme]]})`}
+            onClick={() => setThemeMenu((v) => !v)}
+            title={`Tema: ${theme === "system" ? "Sistema" : (getTheme(theme)?.name ?? theme)}`}
             aria-label="Cambiar tema"
+            aria-haspopup="menu"
+            aria-expanded={themeMenu}
           >
-            {theme === "light" ? <IconSun /> : theme === "dark" ? <IconMoon /> : <IconAuto />}
+            {theme === "system" ? <IconAuto /> : getTheme(theme)?.scheme === "light" ? <IconSun /> : <IconMoon />}
           </button>
-          <button className="icon" onClick={() => setShowSettings(true)} title="Ajustes" aria-label="Ajustes">
+          <button
+            className="icon"
+            onClick={() => {
+              setSettingsSection(undefined);
+              setShowSettings(true);
+            }}
+            title="Ajustes" aria-label="Ajustes">
             <IconSettings />
           </button>
         </div>
@@ -583,11 +598,25 @@ export default function App() {
         />
       )}
 
+      {themeMenu && (
+        <ThemeQuickMenu
+          value={theme}
+          onChange={setTheme}
+          anchor={themeBtn.current}
+          onClose={() => setThemeMenu(false)}
+          onMore={() => {
+            setSettingsSection("apariencia");
+            setShowSettings(true);
+          }}
+        />
+      )}
+
       {showKeys && <ShortcutsDialog onClose={() => setShowKeys(false)} />}
 
       {showSettings && (
         <SettingsDialog
           onClose={() => setShowSettings(false)}
+          initialSection={settingsSection}
           autoOn={autoOn}
           onRequestAuto={requestAuto}
           onRestore={() => setAutoDlg("restore")}

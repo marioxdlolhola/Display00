@@ -4,11 +4,12 @@ import { autoExplanation, isManualKind, kindLabel, relativeTime } from "../lib/u
 import pkg from "../../package.json";
 import type { KnownMonitor, SystemInfo, UpdateStatus } from "../lib/types";
 import "./dialogs.css";
-import { IconAuto, IconMonitor, IconMoon, IconSun } from "./icons";
+import { IconMonitor } from "./icons";
+import { ThemeGallery } from "./ThemePicker";
 import { WhatsNew } from "./WhatsNew";
 import type { ChangelogEntry } from "../lib/changelog";
 import { useDialog } from "../lib/useDialog";
-import { THEME_LABEL, type Theme, useTheme } from "../lib/theme";
+import { useTheme } from "../lib/theme";
 
 interface Props {
   onClose: () => void;
@@ -22,6 +23,8 @@ interface Props {
   onAutoUpdate: (v: boolean) => void;
   onToast: (msg: string, kind?: "ok" | "error") => void;
   changelog: ChangelogEntry[];
+  /** Sección a la que desplazarse al abrir. */
+  initialSection?: "apariencia" | "actualizaciones";
 }
 
 const IconClose = () => (
@@ -100,7 +103,7 @@ function MemoryItem({ k, onForget }: { k: KnownMonitor; onForget: () => void }) 
   );
 }
 
-function UpdatesSection({ update, onUpdate, autoUpdate, onAutoUpdate, onToast }: Omit<Props, "onClose" | "autoOn" | "onRequestAuto" | "onRestore" | "changelog">) {
+function UpdatesSection({ update, onUpdate, autoUpdate, onAutoUpdate, onToast }: Omit<Props, "onClose" | "autoOn" | "onRequestAuto" | "onRestore" | "changelog" | "initialSection">) {
   const [checking, setChecking] = useState(false);
   const [installing, setInstalling] = useState(false);
   const [err, setErr] = useState<string | null>(null);
@@ -153,7 +156,7 @@ function UpdatesSection({ update, onUpdate, autoUpdate, onAutoUpdate, onToast }:
   };
 
   return (
-    <section className="dlg-section" id="updates-section">
+    <section className="dlg-section" id="settings-actualizaciones">
       <div className="dlg-section-head">
         <h3>Actualizaciones</h3>
         {update.available && <span className="dlg-count">Nueva versión disponible</span>}
@@ -210,7 +213,7 @@ function UpdatesSection({ update, onUpdate, autoUpdate, onAutoUpdate, onToast }:
   );
 }
 
-export function SettingsDialog({ onClose, autoOn, onRequestAuto, onRestore, changelog, ...upd }: Props) {
+export function SettingsDialog({ onClose, autoOn, onRequestAuto, onRestore, changelog, initialSection, ...upd }: Props) {
   const [theme, setTheme] = useTheme();
   const [known, setKnown] = useState<KnownMonitor[]>([]);
   const [sys, setSys] = useState<SystemInfo | null>(null);
@@ -224,6 +227,14 @@ export function SettingsDialog({ onClose, autoOn, onRequestAuto, onRestore, chan
   useEffect(load, []);
 
   const ref = useDialog<HTMLDivElement>(onClose);
+
+  useEffect(() => {
+    if (!initialSection) return;
+    const id = window.setTimeout(() => {
+      document.getElementById(`settings-${initialSection}`)?.scrollIntoView({ block: "start" });
+    }, 0);
+    return () => clearTimeout(id);
+  }, [initialSection]);
 
   const forget = async (id: string) => {
     try {
@@ -258,33 +269,11 @@ export function SettingsDialog({ onClose, autoOn, onRequestAuto, onRestore, chan
         </div>
 
         <div className="dlg-body">
-          <section className="dlg-section">
+          <section className="dlg-section" id="settings-apariencia">
             <div className="dlg-section-head">
               <h3>Apariencia</h3>
             </div>
-            <div className="dlg-card">
-              <div className="dlg-row">
-                <span className="toggle-text">
-                  <strong>Tema</strong>
-                  <small>"Sistema" sigue el tema claro u oscuro del escritorio.</small>
-                </span>
-                <div className="segmented" role="radiogroup" aria-label="Tema">
-                  {(["system", "light", "dark"] as Theme[]).map((t) => (
-                    <button
-                      key={t}
-                      type="button"
-                      role="radio"
-                      aria-checked={theme === t}
-                      className={theme === t ? "active" : ""}
-                      onClick={() => setTheme(t)}
-                    >
-                      {t === "light" ? <IconSun /> : t === "dark" ? <IconMoon /> : <IconAuto />}
-                      {THEME_LABEL[t]}
-                    </button>
-                  ))}
-                </div>
-              </div>
-            </div>
+            <ThemeGallery value={theme} onChange={setTheme} />
           </section>
 
           <section className="dlg-section">

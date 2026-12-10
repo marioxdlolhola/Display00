@@ -1,24 +1,44 @@
 /** Tema de la interfaz: "system" sigue al tema del escritorio (GTK). */
 import { useEffect, useState } from "react";
+import { COLOR_TOKENS, DEFAULT_DARK, DEFAULT_LIGHT, getTheme, type ThemeDef } from "./themes.ts";
 
-export type Theme = "system" | "light" | "dark";
+export type ThemeChoice = "system" | string;
+/** Alias de compatibilidad. */
+export type Theme = ThemeChoice;
 
 const KEY = "display00.theme";
 const media = () => window.matchMedia("(prefers-color-scheme: dark)");
 
-export function storedTheme(): Theme {
+export function storedTheme(): ThemeChoice {
   const t = localStorage.getItem(KEY);
-  return t === "light" || t === "dark" ? t : "system";
+  if (t === "dark") return DEFAULT_DARK;
+  if (t === "light") return DEFAULT_LIGHT;
+  return t && getTheme(t) ? t : "system";
+}
+
+export function resolveTheme(choice: ThemeChoice, prefersDark: boolean): ThemeDef {
+  const def = choice === "system" ? undefined : getTheme(choice);
+  return def ?? (getTheme(prefersDark ? DEFAULT_DARK : DEFAULT_LIGHT) as ThemeDef);
 }
 
 /** Aplica el tema al documento (también se llama antes del primer render). */
-export function applyTheme(theme: Theme) {
-  const resolved = theme === "system" ? (media().matches ? "dark" : "light") : theme;
-  document.documentElement.dataset.theme = resolved;
+export function applyTheme(choice: ThemeChoice) {
+  const def = resolveTheme(choice, media().matches);
+  const root = document.documentElement;
+  root.dataset.theme = def.id;
+  root.dataset.scheme = def.scheme;
+  if (def.decor) root.dataset.decor = def.decor;
+  else delete root.dataset.decor;
+  root.style.colorScheme = def.scheme;
+  for (const k of COLOR_TOKENS) root.style.setProperty(`--${k}`, def.tokens[k]);
+}
+
+export function themeLabel(choice: ThemeChoice): string {
+  return choice === "system" ? "Sistema" : (getTheme(choice)?.name ?? "Sistema");
 }
 
 export function useTheme() {
-  const [theme, setTheme] = useState<Theme>(storedTheme);
+  const [theme, setTheme] = useState<ThemeChoice>(storedTheme);
 
   useEffect(() => {
     applyTheme(theme);
@@ -38,7 +58,7 @@ export function useTheme() {
     return () => window.removeEventListener("display00-theme", onStorage);
   }, []);
 
-  const set = (t: Theme) => {
+  const set = (t: ThemeChoice) => {
     localStorage.setItem(KEY, t);
     setTheme(t);
     window.dispatchEvent(new Event("display00-theme"));
@@ -47,8 +67,7 @@ export function useTheme() {
   return [theme, set] as const;
 }
 
-export const THEME_LABEL: Record<Theme, string> = {
-  system: "Sistema",
-  light: "Claro",
-  dark: "Oscuro",
-};
+/** Compatibilidad: etiqueta por id de tema (incluye "system"). */
+export const THEME_LABEL: Record<string, string> = new Proxy({} as Record<string, string>, {
+  get: (_t, k) => themeLabel(String(k)),
+});

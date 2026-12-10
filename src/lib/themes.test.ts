@@ -1,0 +1,105 @@
+// Pruebas del sistema de temas: pnpm test:ui
+const results = { fail: 0 };
+const check = (ok: boolean, msg: string, detail = "") => {
+  console.log(ok ? "ok  " : "FAIL", msg, ok ? "" : detail);
+  if (!ok) { results.fail++; process.exitCode = 1; }
+};
+
+// Stubs mínimos antes de importar theme.ts (puede tocar window/document/localStorage).
+const store = new Map<string, string>();
+const ls = {
+  getItem: (k: string) => (store.has(k) ? store.get(k)! : null),
+  setItem: (k: string, v: string) => void store.set(k, String(v)),
+  removeItem: (k: string) => void store.delete(k),
+  clear: () => store.clear(),
+};
+const def = (k: string, v: unknown) => Object.defineProperty(globalThis, k, { value: v, configurable: true, writable: true });
+def("localStorage", ls);
+def("window", { matchMedia: () => ({ matches: false, addEventListener() {}, removeEventListener() {} }), addEventListener() {}, removeEventListener() {}, dispatchEvent() { return true; } });
+def("document", { documentElement: { dataset: {}, style: { setProperty() {}, removeProperty() {} } } });
+
+const T = await import("./themes.ts");
+const { THEMES, COLOR_TOKENS, CATEGORY_LABEL, getTheme, themeVars, contrast, DEFAULT_DARK, DEFAULT_LIGHT } = T;
+
+// Identidad y textos
+const ids = THEMES.map((t) => t.id);
+check(THEMES.length > 0, "hay temas");
+check(new Set(ids).size === ids.length, "ids únicos");
+for (const t of THEMES) {
+  check(typeof t.name === "string" && t.name.trim().length > 0, `${t.id}: nombre no vacío`);
+  check(typeof t.description === "string" && t.description.trim().length > 0, `${t.id}: descripción no vacía`);
+  check(t.scheme === "dark" || t.scheme === "light", `${t.id}: scheme válido`);
+  check(getTheme(t.id) === t, `${t.id}: getTheme lo encuentra`);
+}
+check(getTheme("no-existe") === undefined, "getTheme desconocido -> undefined");
+
+// Tokens
+for (const t of THEMES) {
+  const missing = COLOR_TOKENS.filter((k) => typeof t.tokens[k] !== "string" || t.tokens[k].trim() === "");
+  check(missing.length === 0, `${t.id}: define todos los tokens`, `faltan: ${missing.join(", ")}`);
+  const v = themeVars(t);
+  const keys = Object.keys(v);
+  check(keys.length > 0 && keys.every((k) => k.startsWith("--")), `${t.id}: themeVars con prefijo --`);
+  check(COLOR_TOKENS.every((k) => ("--" + k) in v), `${t.id}: themeVars incluye "--"+token`);
+}
+
+// Categorías
+const cats = Object.keys(CATEGORY_LABEL);
+check(["clasicos", "anime", "series", "juegos"].every((c) => cats.includes(c)), "CATEGORY_LABEL con las 4 categorías");
+check(Object.values(CATEGORY_LABEL).every((l) => l.trim().length > 0), "etiquetas de categoría no vacías");
+check(THEMES.every((t) => cats.includes(t.category)), "categorías de temas válidas");
+for (const c of cats) check(THEMES.some((t) => t.category === c), `categoría ${c} no vacía`);
+
+// Valores por defecto
+check(getTheme(DEFAULT_DARK)?.scheme === "dark", "DEFAULT_DARK existe y es oscuro");
+check(getTheme(DEFAULT_LIGHT)?.scheme === "light", "DEFAULT_LIGHT existe y es claro");
+check(DEFAULT_DARK === "medianoche" && DEFAULT_LIGHT === "claro", "ids por defecto medianoche/claro");
+
+// contrast()
+const near = (a: number, b: number, e = 0.02) => Math.abs(a - b) <= e;
+check(near(contrast("#000000", "#ffffff"), 21, 0.001), "contrast negro/blanco = 21", String(contrast("#000000", "#ffffff")));
+check(near(contrast("#000", "#fff"), 21, 0.001), "contrast #000/#fff (abreviado) = 21");
+check(near(contrast("#336699", "#336699"), 1, 0.001), "contrast mismo color = 1");
+check(near(contrast("#777777", "#ffffff"), 4.48), "contrast #777 vs blanco ≈ 4.48", String(contrast("#777777", "#ffffff")));
+check(near(contrast("#fff", "#777"), contrast("#777", "#fff"), 1e-9), "contrast simétrico");
+
+// WCAG por tema
+const hex = (s: string) => /^#([0-9a-f]{3}|[0-9a-f]{6})$/i.test(s.trim());
+const pairs: [string, string, number][] = [
+  ["text", "bg", 4.5], ["text", "surface", 4.5], ["text-2", "surface", 4.5], ["muted", "surface", 3],
+  ["accent-fg", "accent", 4.5], ["danger", "surface", 3], ["success", "surface", 3], ["warning", "surface", 3],
+];
+for (const t of THEMES) {
+  for (const [a, b, min] of pairs) {
+    const va = t.tokens[a], vb = t.tokens[b];
+    if (!va || !vb || !hex(va) || !hex(vb)) continue; // degradado/sombra: se omite
+    const r = contrast(va, vb);
+    check(r >= min, `${t.id}: ${a} sobre ${b} >= ${min}`, `(${va} / ${vb} = ${r.toFixed(2)})`);
+  }
+}
+
+// Sin nombres de franquicias
+const deny = ["Evangelion", "Naruto", "Pokémon", "Pokemon", "Zelda", "Mario", "Ghibli", "Cyberpunk 2077", "Star Wars", "Star Trek", "Matrix", "Dracula", "Castlevania", "Persona", "Final Fantasy", "Dark Souls", "Hollow Knight", "Genshin", "Sailor", "Gundam", "Totoro"];
+for (const t of THEMES) {
+  const text = `${t.name} ${t.description}`.toLowerCase();
+  const hit = deny.filter((w) => text.includes(w.toLowerCase()));
+  check(hit.length === 0, `${t.id}: sin nombres de franquicias`, hit.join(", "));
+}
+
+// theme.ts: migración y resolución
+const { storedTheme, resolveTheme } = await import("./theme.ts");
+store.clear();
+check(storedTheme() === "system", "sin valor guardado -> system");
+store.set("display00.theme", "dark");
+check(storedTheme() === DEFAULT_DARK, "legacy dark -> medianoche", String(storedTheme()));
+store.set("display00.theme", "light");
+check(storedTheme() === DEFAULT_LIGHT, "legacy light -> claro", String(storedTheme()));
+store.set("display00.theme", "basura-desconocida");
+check(storedTheme() === "system", "valor desconocido -> system", String(storedTheme()));
+store.set("display00.theme", THEMES[0].id);
+check(storedTheme() === THEMES[0].id, "id de tema válido se conserva");
+check(resolveTheme("system", true).id === DEFAULT_DARK, "system + oscuro -> medianoche");
+check(resolveTheme("system", false).id === DEFAULT_LIGHT, "system + claro -> claro");
+check(resolveTheme("no-existe" as never, true).id === DEFAULT_DARK, "desconocido + oscuro -> por defecto oscuro");
+check(resolveTheme("no-existe" as never, false).id === DEFAULT_LIGHT, "desconocido + claro -> por defecto claro");
+for (const t of THEMES) check(resolveTheme(t.id, !(t.scheme === "dark")).id === t.id, `${t.id}: resolveTheme lo respeta`);
