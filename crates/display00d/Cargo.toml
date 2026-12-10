@@ -4,6 +4,8 @@ description = "Daemon de Display00: gestiona la tapa del portátil en Hyprland"
 version.workspace = true
 edition.workspace = true
 authors.workspace = true
+license.workspace = true
+repository.workspace = true
 
 [dependencies]
 display00-core = { workspace = true }

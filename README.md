@@ -1,96 +1,152 @@
-# Display00
-
 <p align="center"><img src="assets/logo.svg" width="128" alt="Display00"></p>
 
-Gestor de pantallas para **Hyprland**, ligero y 100 % local. Backend en **Rust** y frontend en **React + TypeScript**, empaquetado con **Tauri 2** (usa el WebKitGTK del sistema, sin Chromium embebido).
+<h1 align="center">Display00</h1>
 
-## Funciones actuales
+<p align="center">Gestor de pantallas para <b>Hyprland</b>: ligero, 100 % local y con memoria.</p>
 
-- **Memoria de monitores**: cada monitor (identificado por su EDID: fabricante, modelo y nº de serie) recuerda su resolución, refresco, escala, rotación, VRR y su última posición X/Y; cada combinación de monitores recuerda su disposición exacta. Al conectar un monitor nuevo se configura a su **máxima resolución y máxima tasa de refresco** y se coloca a la derecha.
+<p align="center">
+  <a href="https://github.com/marioxdlolhola/Display00/releases/latest"><img alt="Release" src="https://img.shields.io/github/v/release/marioxdlolhola/Display00"></a>
+  <a href="LICENSE"><img alt="Licencia MIT" src="https://img.shields.io/github/license/marioxdlolhola/Display00"></a>
+  <a href="https://github.com/marioxdlolhola/Display00/actions/workflows/ci.yml"><img alt="CI" src="https://github.com/marioxdlolhola/Display00/actions/workflows/ci.yml/badge.svg"></a>
+</p>
 
-- Lee los monitores con `hyprctl monitors all -j`.
-- Lienzo con los monitores a escala, arrastrables y con ajuste a los bordes.
-- Panel por secciones (imagen, posición, tapa) con resolución y frecuencia separadas, escala en %, VRR y activar o desactivar cada pantalla.
-- **Duplicar pantalla** (solo en pantallas externas): una pantalla HDMI/DP puede mostrar lo mismo que la del portátil u otra externa. Si duplica la del portátil y se cierra la tapa, pasa a ser la principal y vuelve a duplicar al abrirla.
-- **Tema claro y oscuro** (o "Sistema", que sigue al escritorio), desde Ajustes o el botón de la barra superior.
-- **Imán al colocar pantallas**: se enganchan a bordes, alineaciones y centros (con guías), y al soltar nunca quedan sueltas ni solapadas. Con **Ctrl** se mueven libremente.
-- **Colores intactos por HDMI**: los modos "de televisión" (60 o 120 Hz exactos) hacen que la gráfica envíe rango de color limitado y el negro se vea gris. Display00 usa siempre el modo equivalente de PC (119,98 Hz) o, si no existe, un modeline CVT con borrado reducido.
-- **Teclado**: flechas para mover la pantalla seleccionada (Mayús = 100 px), Ctrl+S / Ctrl+Intro aplica, Ctrl+Z deshace, Esc descarta. Botón **Organizar** para colocar las pantallas en fila sin huecos.
-- **Escalas válidas**: solo se ofrecen las que Hyprland acepta para el modo actual, con la resolución resultante.
-- **Tapa sin parpadeos**: al desconectar y reconectar el monitor externo con la tapa cerrada, se espera 3 s antes de encender la pantalla del portátil, y el bloqueo solo se lanza con las pantallas estables y si no hay ya uno activo.
-- **Tiempo real**: la app refleja al instante los cambios de monitores y de la tapa, sin perder lo que estés editando.
-- **Modo tapa** (en la pantalla interna): al cerrar la tapa con un monitor HDMI/DisplayPort activo, ese pasa a ser el único. Si se apaga el externo con la tapa cerrada, el equipo sigue encendido y todo se recupera al encender un monitor o abrir la tapa. Lo gestiona el daemon `display00d`.
-- **Aplicar cambios** en caliente con confirmación al estilo Windows: si no se confirma en 15 s se revierte solo (la cuenta atrás corre en el backend, funciona aunque te quedes sin imagen).
-- Al confirmar se guarda en `~/.config/hypr/monitors.lua` (o `monitors.conf`), con copia `.bak`, conservando las reglas de monitores que no estén conectados.
-- Vista previa de la configuración en formato Lua y conf.
+## English summary
 
-## Requisitos (Arch)
+Display00 is a lightweight, fully local display-settings app for Hyprland: a Tauri 2 GUI (`display00`) plus a tiny Rust daemon (`display00d`) run as a user service. It remembers each monitor by EDID, auto-configures newly plugged monitors at their max resolution/refresh, offers a safe lid mode (internal screen off when closing the lid with an external monitor), mirroring, snapping layout canvas and Windows-style 15 s confirm-or-revert. Works with Hyprland's Lua config (0.55+) and classic `hyprland.conf`. The UI and docs are in Spanish. Packages (deb, rpm, AppImage, tar.gz, AUR, Nix flake) are on the [Releases page](https://github.com/marioxdlolhola/Display00/releases/latest); see [docs/INSTALL.md](docs/INSTALL.md).
+
+## Qué es
+
+Display00 es una aplicación de ajustes de pantalla para Hyprland. Se compone de:
+
+- **`display00`**: la interfaz gráfica (Tauri 2 + React; usa el WebKitGTK del sistema, sin Chromium embebido).
+- **`display00d`**: un daemon mínimo (sin interfaz) que se ejecuta como servicio de usuario y se encarga de la autoconfiguración y del modo tapa.
+
+Todo funciona en local: sin cuentas, sin red, sin telemetría.
+
+## Funciones
+
+**Pantallas y disposición**
+- Lienzo con los monitores a escala, arrastrables, con imán a bordes, alineaciones y centros (con guías). **Ctrl** mueve sin imán.
+- Resolución y frecuencia separadas, escala en % (solo las válidas para el modo), rotación, VRR y activar/desactivar cada pantalla.
+- Botón **Organizar** (pantallas en fila sin huecos) y **deshacer** (Ctrl+Z).
+- Aplicar en caliente con confirmación: si no confirmas en **15 s**, se revierte solo (la cuenta atrás corre en el backend, así que funciona aunque te quedes sin imagen).
+- Se guarda en `~/.config/hypr/monitors.lua` (o `monitors.conf`) con copia `.bak`, conservando las reglas de monitores desconectados.
+
+**Memoria y autoconfiguración**
+- Cada monitor se identifica por su EDID (fabricante, modelo, nº de serie) y recuerda resolución, refresco, escala, rotación, VRR y posición.
+- Cada combinación de monitores recuerda su disposición exacta y la restaura al reconectarla.
+- Un monitor nuevo se configura a su máxima resolución y máxima tasa de refresco, a la derecha del resto.
+
+**Modo tapa** (portátiles)
+- Al cerrar la tapa con un monitor HDMI/DisplayPort activo, ese pasa a ser el único; al abrirla todo vuelve.
+- Si se apaga el externo con la tapa cerrada, el equipo **no se suspende**: la interna se reactiva (tras 3 s de gracia) con DPMS apagado y se bloquea la sesión.
+
+**Duplicar pantalla**
+- Una pantalla externa puede mostrar lo mismo que la del portátil u otra externa. Con la tapa cerrada pasa a ser la principal y vuelve a duplicar al abrirla.
+
+**Colores HDMI**
+- Los modos "de televisión" (60 o 120 Hz exactos) hacen que la gráfica envíe rango limitado y el negro se vea gris. Display00 usa el modo equivalente de PC (119,98 Hz) o, si no existe, un modeline CVT con borrado reducido.
+
+**Interfaz y teclado**
+- Tema claro, oscuro o del sistema. Vista previa de la configuración generada (Lua y conf). Atajos: flechas, Mayús, Ctrl+Intro / Ctrl+S, Esc, Ctrl+Z.
+- Tiempo real: refleja los cambios de monitores y de la tapa sin perder lo que estés editando.
+
+**Ligereza**
+- Daemon de ~0,5 MB y ~2 MB de RAM; lecturas directas por el socket de Hyprland.
+
+## Requisitos
+
+- **Hyprland**: configuración **Lua** en 0.55+ (`hyprland.lua`) o **clásica** (`hyprland.conf`) en versiones anteriores. Se detecta sola.
+- **webkit2gtk-4.1** y GTK 3.
+- systemd (recomendado) o cualquier otro init: sin systemd se usa autoarranque XDG ([detalles](docs/INSTALL.md#sin-systemd-void-artix-gentoo)).
+
+| Distribución | Formato | Notas |
+|---|---|---|
+| Debian 12+, Ubuntu 22.04+, Kali, Pop!_OS, Mint | `.deb` | compilado en Ubuntu 22.04 (glibc 2.35) |
+| Fedora, openSUSE | `.rpm` | |
+| Arch, Manjaro, EndeavourOS | AUR / `makepkg` | el paquete AUR puede no estar publicado aún |
+| NixOS / Nix | flake | módulos NixOS y Home Manager |
+| Cualquiera | AppImage, tar.gz, `install.sh` | |
+| Void, Artix, Gentoo (sin systemd) | AppImage / `install.sh` | sin systemd: [autoarranque XDG](docs/INSTALL.md#sin-systemd-void-artix-gentoo) |
+
+## Instalación rápida
+
+Descarga desde la [última release](https://github.com/marioxdlolhola/Display00/releases/latest) (guía completa y verificación SHA256 en [docs/INSTALL.md](docs/INSTALL.md)):
 
 ```sh
-sudo pacman -S rust nodejs pnpm webkit2gtk-4.1
+# Debian / Ubuntu / Mint / Pop!_OS / Kali
+wget https://github.com/marioxdlolhola/Display00/releases/latest/download/Display00_0.2.0_amd64.deb
+sudo apt install ./Display00_0.2.0_amd64.deb
+
+# Fedora
+sudo dnf install https://github.com/marioxdlolhola/Display00/releases/latest/download/Display00-0.2.0-1.x86_64.rpm
+
+# openSUSE
+sudo zypper install --allow-unsigned-rpm https://github.com/marioxdlolhola/Display00/releases/latest/download/Display00-0.2.0-1.x86_64.rpm
+
+# Arch (garantizado, desde el repositorio)
+git clone https://github.com/marioxdlolhola/Display00 && cd Display00/packaging/arch && makepkg -si
+
+# NixOS / Nix
+nix run github:marioxdlolhola/Display00
+
+# Cualquier distro
+wget https://github.com/marioxdlolhola/Display00/releases/latest/download/Display00_0.2.0_amd64.AppImage
+chmod +x Display00_0.2.0_amd64.AppImage && ./Display00_0.2.0_amd64.AppImage
 ```
 
-## Desarrollo
+> Si hay una versión posterior a 0.2.0, cambia el número en el nombre del archivo (consulta la página de la release).
+
+## Primeros pasos
+
+1. Abre **Display00** desde el menú de aplicaciones o con `display00`.
+2. Si aparece el **aviso de include** ("Hyprland no está cargando el archivo de monitores"), pulsa **Añadirlo automáticamente**. Sin esa línea en tu configuración, los cambios se pierden al reiniciar Hyprland.
+3. Arrastra las pantallas, cambia resolución, escala, etc. y pulsa **Aplicar** (Ctrl+Intro). Tienes **15 s** para conservar los cambios; si no, se revierte.
+4. En un portátil, selecciona la pantalla interna y activa **Apagar al cerrar la tapa** (modo tapa). La app activa el servicio `display00d` por ti.
+5. Opcional: en **Ajustes**, la autoconfiguración de monitores recién conectados (activada por defecto).
+
+Guía completa de la interfaz: [docs/USAGE.md](docs/USAGE.md).
+
+## Dónde se guardan los archivos
+
+| Qué | Ruta |
+|---|---|
+| Disposición de Hyprland | `~/.config/hypr/monitors.lua` (Lua) o `monitors.conf` (clásica), más `.bak` |
+| Ajustes | `~/.config/display00/settings.json` |
+| Monitores y disposiciones recordadas | `~/.config/display00/monitors.json` |
+| Estado del modo tapa | `~/.local/state/display00/clamshell.json` |
+| Unidad systemd (si la crea la app) | `~/.config/systemd/user/display00d.service` |
+| Copia del daemon (AppImage / compilación local) | `~/.local/share/display00/display00d` |
+| Logs | `journalctl --user -u display00d -f` |
+
+## Problemas frecuentes
+
+- **Los cambios se pierden al reiniciar**: falta la línea que carga `monitors.lua`/`monitors.conf` en tu configuración de Hyprland.
+- **El portátil se suspende al cerrar la tapa**: revisa que `display00d` esté activo y los binds `switch:Lid Switch`.
+- **No aparece el bloqueo de pantalla**: configura el comando de bloqueo en la tarjeta de la tapa.
+- **Ventana en blanco (NVIDIA/WebKit)**: prueba `WEBKIT_DISABLE_COMPOSITING_MODE=1 display00`.
+
+Más soluciones en [docs/TROUBLESHOOTING.md](docs/TROUBLESHOOTING.md).
+
+## Compilar desde el código
 
 ```sh
-pnpm install
-pnpm tauri dev
+git clone https://github.com/marioxdlolhola/Display00 && cd Display00
+./scripts/install.sh          # instala dependencias, compila e instala en ~/.local
+# o manualmente:
+pnpm install && pnpm tauri build --no-bundle   # target/release/{display00,display00d}
 ```
 
-## Compilar
+Entorno de desarrollo, arquitectura y proceso de release: [docs/DEVELOPMENT.md](docs/DEVELOPMENT.md).
 
-```sh
-pnpm tauri build --no-bundle
-# app:    target/release/display00
-# daemon: target/release/display00d (lo compila el propio build)
-```
+## Contribuir
 
-## Servicio `display00d`
+Issues y pull requests son bienvenidos en [GitHub](https://github.com/marioxdlolhola/Display00/issues). Antes de enviar un PR ejecuta `cargo fmt --all`, `cargo clippy --workspace --all-targets -- -D warnings`, `cargo test --workspace` y `pnpm test:ui` (es lo que comprueba el CI). Al reportar un fallo, adjunta lo indicado en [Reportar errores](docs/TROUBLESHOOTING.md#reportar-errores).
 
-Daemon mínimo (~0,5 MB, ~2 MB de RAM, sin interfaz) que se instala como servicio de usuario cuando hay alguna función activa (Ajustes → autoconfiguración, o el modo tapa en la pantalla interna):
+## Documentación
 
-- Binario: `~/.local/share/display00/display00d`
-- Servicio: `~/.config/systemd/user/display00d.service`
-- Estado: `~/.local/state/display00/clamshell.json`
-- Ajustes: `~/.config/display00/settings.json`
-- Monitores y disposiciones recordadas: `~/.config/display00/monitors.json`
-- Logs: `journalctl --user -u display00d -f`
+[Instalación](docs/INSTALL.md) · [Uso](docs/USAGE.md) · [Solución de problemas](docs/TROUBLESHOOTING.md) · [Desarrollo](docs/DEVELOPMENT.md)
 
-### Autoconfiguración
+## Licencia
 
-Solo actúa cuando cambia el conjunto de monitores conectados (nunca pisa lo que estés probando en la app):
-
-1. Si esa combinación ya tiene disposición guardada, se restaura tal cual.
-2. Si no, cada monitor conocido recupera su configuración y cada monitor nuevo se pone a la máxima resolución y, dentro de ella, la máxima tasa de refresco. Los que no estaban vuelven a su última posición X/Y si no se solapa con otro; si no, se colocan a la derecha. El resultado se guarda.
-3. Al confirmar cambios en la app, se guardan para esa combinación.
-
-La primera vez importa la configuración actual y la de `monitors.lua`, sin cambiar nada.
-
-### Modo tapa
-
-| Tapa    | Monitor externo activo | Pantalla interna                          |
-|---------|------------------------|-------------------------------------------|
-| cerrada | sí                     | desactivada (el externo queda como único) |
-| cerrada | no                     | activa con DPMS apagado (nunca 0 salidas) y sesión bloqueada (opcional) |
-| abierta | —                      | activa y encendida                        |
-
-Escucha los eventos de monitores de Hyprland, lee la tapa en ACPI y recalcula el estado completo en cada cambio (y cada 5 s), así que no depende de no perderse ningún evento. Mientras corre bloquea la acción de tapa de logind, de modo que cerrar la tapa nunca suspende el equipo.
-
-## Estructura
-
-```
-src/                 Frontend React
-  components/        LayoutCanvas (lienzo), MonitorPanel (propiedades)
-  lib/               Tipos y llamadas al backend
-src-tauri/src/lib.rs Comandos Tauri expuestos al frontend
-crates/display00-core/
-  ipc.rs             Socket IPC de Hyprland y `hyprctl eval`
-  monitor.rs         Modelo de monitor
-  config.rs          Generación de monitors.lua / monitors.conf
-  lid.rs             Estado de la tapa (ACPI)
-  clamshell.rs       Lógica del modo tapa (con tests)
-  service.rs         Instalación del servicio systemd de usuario
-crates/display00d/   Daemon del modo tapa
-```
-
-> Si tu configuración de Hyprland ya tiene binds `switch:on/off:Lid Switch`, desactívalos: la app avisa si los detecta.
+[MIT](LICENSE) © 2026 marioxdlolhola

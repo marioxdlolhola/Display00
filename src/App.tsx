@@ -19,6 +19,7 @@ import {
 import { THEME_LABEL, type Theme, useTheme } from "./lib/theme";
 import { ShortcutsDialog } from "./components/ShortcutsDialog";
 import { SettingsDialog } from "./components/SettingsDialog";
+import { IncludeBanner } from "./components/IncludeBanner";
 import {
   applyMonitors,
   confirmApply,
@@ -28,7 +29,8 @@ import {
 } from "./lib/api";
 import { arrange } from "./lib/layout";
 import { settle } from "./lib/snap";
-import { isInternal, logicalSize, type ConfigPreview, type Monitor } from "./lib/types";
+import { systemInfo } from "./lib/api";
+import { isInternal, logicalSize, type ConfigPreview, type Monitor, type SystemInfo } from "./lib/types";
 import "./App.css";
 
 /** Campos que el usuario puede editar (para saber si hay cambios). */
@@ -71,6 +73,12 @@ export default function App() {
   const [pending, setPending] = useState<number | null>(null); // segundos para revertir
   const [busy, setBusy] = useState(false);
   const [showSettings, setShowSettings] = useState(false);
+  const [sysInfo, setSysInfo] = useState<SystemInfo | null>(null);
+  const [includeDismissed, setIncludeDismissed] = useState(false);
+  const refreshSys = useCallback(() => {
+    systemInfo().then(setSysInfo);
+  }, []);
+  useEffect(refreshSys, [refreshSys]);
 
   const flash = useCallback(
     (msg: string, kind: "ok" | "error" = "ok") => setToast({ msg, kind }),
@@ -377,6 +385,15 @@ export default function App() {
             ✕
           </button>
         </div>
+      )}
+
+      {sysInfo && !sysInfo.include.included && !includeDismissed && (
+        <IncludeBanner
+          info={sysInfo}
+          onDone={refreshSys}
+          onDismiss={() => setIncludeDismissed(true)}
+          onToast={flash}
+        />
       )}
 
       <main className="content">

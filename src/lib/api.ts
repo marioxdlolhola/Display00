@@ -1,5 +1,5 @@
 import { invoke } from "@tauri-apps/api/core";
-import type { ConfigPreview, KnownMonitor, LidStatus, Monitor, Settings } from "./types";
+import type { ConfigPreview, KnownMonitor, LidStatus, Monitor, Settings, SystemInfo } from "./types";
 
 export const getMonitors = () => invoke<Monitor[]>("get_monitors");
 
@@ -29,3 +29,9 @@ export const setAutoConfigure = (enabled: boolean) =>
 export const knownMonitors = () => invoke<KnownMonitor[]>("known_monitors");
 
 export const forgetMonitor = (id: string) => invoke<void>("forget_monitor", { id });
+
+/** Información del sistema; null si el backend no la ofrece. */
+export const systemInfo = (): Promise<SystemInfo | null> =>
+  invoke<SystemInfo>("system_info").catch(() => null);
+
+export const addInclude = () => invoke<void>("add_include");

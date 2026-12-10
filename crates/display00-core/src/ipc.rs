@@ -1,28 +1,58 @@
 //! Comunicación con Hyprland.
 //!
 //! Las lecturas van directamente por el socket de control (`.socket.sock`), sin lanzar
-//! procesos. Las acciones (poco frecuentes) se hacen con `hyprctl eval` porque la
-//! configuración es Lua (Hyprland >= 0.55).
+//! procesos. Las acciones (poco frecuentes) pasan por `hyprctl`: `eval` con Lua en
+//! Hyprland >= 0.55 con `hyprland.lua`, `keyword`/`dispatch` en cualquier otro caso.
 
 use std::io::{BufRead, BufReader, Read, Write};
 use std::os::unix::net::UnixStream;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 
+use serde::Serialize;
+
 use crate::monitor::Monitor;
+
+/// Primera versión de Hyprland con configuración Lua.
+const LUA_MIN_MINOR: u32 = 55;
+
+/// Dialecto con el que se aplican los cambios en Hyprland.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Flavor {
+    /// `hyprctl eval '<lua>'` (Hyprland >= 0.55 con `hyprland.lua`).
+    Lua,
+    /// `hyprctl keyword` / `hyprctl dispatch` (hyprland.conf y versiones antiguas).
+    Classic,
+}
+
+/// Lua si existe `config_dir/hyprland.lua` (solo comprueba el sistema de ficheros).
+pub fn detect_flavor(config_dir: &Path) -> Flavor {
+    if config_dir.join("hyprland.lua").exists() {
+        Flavor::Lua
+    } else {
+        Flavor::Classic
+    }
+}
+
+/// Carpeta de configuración de Hyprland (`$XDG_CONFIG_HOME/hypr` o `~/.config/hypr`).
+pub fn config_dir() -> PathBuf {
+    std::env::var_os("XDG_CONFIG_HOME")
+        .filter(|v| !v.is_empty())
+        .map(PathBuf::from)
+        .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".config")))
+        .unwrap_or_default()
+        .join("hypr")
+}
 
 /// Una instancia de Hyprland en ejecución.
 #[derive(Debug, Clone)]
 pub struct Hyprland {
     pub signature: String,
     dir: PathBuf,
-}
-
-fn runtime_dir() -> PathBuf {
-    std::env::var_os("XDG_RUNTIME_DIR")
-        .map(PathBuf::from)
-        .unwrap_or_else(|| PathBuf::from(format!("/run/user/{}", unsafe_uid())))
+    flavor: Arc<OnceLock<Flavor>>,
 }
 
 fn unsafe_uid() -> u32 {
@@ -33,33 +63,95 @@ fn unsafe_uid() -> u32 {
         .unwrap_or(1000)
 }
 
+/// Carpetas candidatas con las instancias de Hyprland, en orden de preferencia.
+pub fn socket_dirs() -> Vec<PathBuf> {
+    let mut dirs: Vec<PathBuf> = Vec::new();
+    let mut push = |p: PathBuf| {
+        if !dirs.contains(&p) {
+            dirs.push(p);
+        }
+    };
+    if let Some(x) = std::env::var_os("XDG_RUNTIME_DIR").filter(|v| !v.is_empty()) {
+        push(PathBuf::from(x).join("hypr"));
+    }
+    push(PathBuf::from(format!("/run/user/{}", unsafe_uid())).join("hypr"));
+    push(PathBuf::from("/tmp/hypr")); // Hyprland < 0.40
+    dirs
+}
+
+/// Una orden de monitor en los dos dialectos.
+#[derive(Debug, Clone)]
+pub struct MonitorCmd {
+    /// Código Lua (`hl.monitor({...})`).
+    pub lua: String,
+    /// Argumento de `keyword monitor`.
+    pub classic: String,
+}
+
+/// Línea de `hyprctl --batch` con varias reglas de monitor.
+pub fn classic_batch(rules: &[String]) -> String {
+    rules
+        .iter()
+        .map(|r| format!("keyword monitor {r}"))
+        .collect::<Vec<_>>()
+        .join(" ; ")
+}
+
+/// Error de la respuesta de `hyprctl --batch`: cada orden devuelve `ok` (según la versión
+/// separados por saltos de línea o pegados: `okok`). Lo que no sea `ok` es un error.
+fn batch_error(out: &str) -> Option<String> {
+    out.lines()
+        .map(str::trim)
+        .map(|l| {
+            let mut l = l;
+            while let Some(r) = l.strip_prefix("ok") {
+                l = r.trim_start();
+            }
+            l
+        })
+        .find(|l| !l.is_empty())
+        .map(str::to_owned)
+}
+
+/// Extrae `major.minor` de una etiqueta como `v0.55.1` o `0.34.0-rc1`.
+fn parse_minor(tag: &str) -> Option<(u32, u32)> {
+    let mut it = tag.trim().trim_start_matches('v').split('.');
+    let major = it.next()?.parse().ok()?;
+    let minor: String = it
+        .next()?
+        .chars()
+        .take_while(char::is_ascii_digit)
+        .collect();
+    Some((major, minor.parse().ok()?))
+}
+
 impl Hyprland {
     /// Localiza la instancia: primero `HYPRLAND_INSTANCE_SIGNATURE`, si no la más
-    /// reciente de `$XDG_RUNTIME_DIR/hypr/` que acepte conexiones.
+    /// reciente (de cualquier carpeta de `socket_dirs()`) que acepte conexiones.
     pub fn discover() -> Result<Self, String> {
-        let base = runtime_dir().join("hypr");
+        let dirs = socket_dirs();
+        let make = |dir: PathBuf, signature: String| Self {
+            dir,
+            signature,
+            flavor: Arc::default(),
+        };
         if let Ok(sig) = std::env::var("HYPRLAND_INSTANCE_SIGNATURE") {
-            let h = Self {
-                dir: base.join(&sig),
-                signature: sig,
-            };
-            if h.alive() {
-                return Ok(h);
+            for base in &dirs {
+                let h = make(base.join(&sig), sig.clone());
+                if h.alive() {
+                    return Ok(h);
+                }
             }
         }
-        let mut candidates: Vec<(std::time::SystemTime, Self)> = std::fs::read_dir(&base)
-            .map_err(|e| format!("No se encuentra {}: {e}", base.display()))?
+        let mut candidates: Vec<(std::time::SystemTime, Self)> = dirs
+            .iter()
+            .filter_map(|base| std::fs::read_dir(base).ok())
+            .flatten()
             .flatten()
             .filter_map(|e| {
                 let mtime = e.metadata().ok()?.modified().ok()?;
                 let sig = e.file_name().into_string().ok()?;
-                Some((
-                    mtime,
-                    Self {
-                        dir: e.path(),
-                        signature: sig,
-                    },
-                ))
+                Some((mtime, make(e.path(), sig)))
             })
             .collect();
         candidates.sort_by_key(|c| std::cmp::Reverse(c.0));
@@ -68,6 +160,29 @@ impl Hyprland {
             .map(|(_, h)| h)
             .find(Self::alive)
             .ok_or_else(|| "No hay ninguna instancia de Hyprland en ejecución".into())
+    }
+
+    /// Versión de Hyprland (etiqueta de `j/version`), si responde.
+    pub fn version(&self) -> Option<String> {
+        let v: serde_json::Value = serde_json::from_str(&self.request("j/version").ok()?).ok()?;
+        ["tag", "version"]
+            .iter()
+            .find_map(|k| v.get(k)?.as_str().filter(|s| !s.is_empty()))
+            .map(str::to_owned)
+    }
+
+    /// Dialecto a usar (se calcula una vez): Lua si hay `hyprland.lua` y la versión en
+    /// ejecución lo soporta; en cualquier otro caso, clásico.
+    pub fn flavor(&self) -> Flavor {
+        *self.flavor.get_or_init(|| {
+            if detect_flavor(&config_dir()) == Flavor::Classic {
+                return Flavor::Classic;
+            }
+            match self.version().as_deref().and_then(parse_minor) {
+                Some((0, minor)) if minor < LUA_MIN_MINOR => Flavor::Classic,
+                _ => Flavor::Lua,
+            }
+        })
     }
 
     pub fn alive(&self) -> bool {
@@ -105,22 +220,67 @@ impl Hyprland {
         Ok(list)
     }
 
-    /// Ejecuta código Lua en Hyprland (`hyprctl eval`).
-    pub fn eval(&self, lua: &str) -> Result<(), String> {
+    fn hyprctl(&self, args: &[&str]) -> Result<String, String> {
         let out = Command::new("hyprctl")
             .env("HYPRLAND_INSTANCE_SIGNATURE", &self.signature)
-            .args(["eval", lua])
+            .args(args)
             .output()
             .map_err(|e| format!("No se pudo ejecutar hyprctl: {e}"))?;
-        let stdout = String::from_utf8_lossy(&out.stdout);
-        if !out.status.success() || stdout.trim_start().starts_with("error") {
+        let stdout = String::from_utf8_lossy(&out.stdout).trim().to_string();
+        if !out.status.success() {
             return Err(format!(
-                "{}{}",
-                stdout.trim(),
+                "{stdout}{}",
                 String::from_utf8_lossy(&out.stderr).trim()
             ));
         }
+        Ok(stdout)
+    }
+
+    /// Ejecuta código Lua en Hyprland (`hyprctl eval`).
+    pub fn eval(&self, lua: &str) -> Result<(), String> {
+        let out = self.hyprctl(&["eval", lua])?;
+        if out.starts_with("error") {
+            return Err(out);
+        }
         Ok(())
+    }
+
+    /// Aplica reglas de monitor con el dialecto de esta instancia.
+    pub fn apply_monitor_cmds(&self, cmds: &[MonitorCmd]) -> Result<(), String> {
+        if cmds.is_empty() {
+            return Ok(());
+        }
+        match self.flavor() {
+            Flavor::Lua => {
+                let lua: String = cmds.iter().map(|c| c.lua.as_str()).collect();
+                self.eval(&lua)
+            }
+            Flavor::Classic => {
+                let rules: Vec<String> = cmds.iter().map(|c| c.classic.clone()).collect();
+                let out = self.hyprctl(&["--batch", &classic_batch(&rules)])?;
+                batch_error(&out).map_or(Ok(()), Err)
+            }
+        }
+    }
+
+    /// Enciende o apaga una pantalla (DPMS).
+    pub fn dpms(&self, monitor: &str, on: bool) -> Result<(), String> {
+        match self.flavor() {
+            Flavor::Lua => self.eval(&format!(
+                "hl.dispatch(hl.dsp.dpms({{ action = {:?}, monitor = hl.get_monitor({:?}) }}))",
+                if on { "enable" } else { "disable" },
+                monitor
+            )),
+            Flavor::Classic => {
+                let out =
+                    self.hyprctl(&["dispatch", "dpms", if on { "on" } else { "off" }, monitor])?;
+                if out.is_empty() || out == "ok" {
+                    Ok(())
+                } else {
+                    Err(out)
+                }
+            }
+        }
     }
 
     /// Lista de teclas/switches con bind activo (p. ej. `switch:on:Lid Switch`).
@@ -138,5 +298,63 @@ impl Hyprland {
         let s = UnixStream::connect(self.dir.join(".socket2.sock"))
             .map_err(|e| format!("No se pudo abrir el socket de eventos: {e}"))?;
         Ok(BufReader::new(s).lines().map_while(Result::ok))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn tmp(name: &str) -> PathBuf {
+        let d = std::env::temp_dir().join(format!("d00-ipc-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(&d).unwrap();
+        d
+    }
+
+    #[test]
+    fn flavor_por_fichero() {
+        let d = tmp("flavor");
+        assert_eq!(detect_flavor(&d), Flavor::Classic);
+        std::fs::write(d.join("hyprland.conf"), "").unwrap();
+        assert_eq!(detect_flavor(&d), Flavor::Classic);
+        std::fs::write(d.join("hyprland.lua"), "").unwrap();
+        assert_eq!(detect_flavor(&d), Flavor::Lua);
+        assert_eq!(serde_json::to_string(&Flavor::Lua).unwrap(), "\"lua\"");
+    }
+
+    #[test]
+    fn batch_clasico() {
+        let r = vec!["DP-1,disable".to_string(), "eDP-1,preferred,auto,1".into()];
+        assert_eq!(
+            classic_batch(&r),
+            "keyword monitor DP-1,disable ; keyword monitor eDP-1,preferred,auto,1"
+        );
+    }
+
+    #[test]
+    fn respuesta_de_batch() {
+        assert_eq!(batch_error("ok"), None);
+        assert_eq!(batch_error("okok\nok"), None);
+        assert_eq!(batch_error("ok\n"), None);
+        assert_eq!(
+            batch_error("ok\nInvalid monitor"),
+            Some("Invalid monitor".into())
+        );
+        assert_eq!(batch_error("okError: bad"), Some("Error: bad".into()));
+    }
+
+    #[test]
+    fn versiones() {
+        assert_eq!(parse_minor("v0.55.1"), Some((0, 55)));
+        assert_eq!(parse_minor("0.34.0-rc1"), Some((0, 34)));
+        assert_eq!(parse_minor("desconocida"), None);
+    }
+
+    #[test]
+    fn carpetas_de_socket() {
+        let d = socket_dirs();
+        assert!(d.contains(&PathBuf::from("/tmp/hypr")));
+        assert_eq!(d.last(), Some(&PathBuf::from("/tmp/hypr")));
     }
 }

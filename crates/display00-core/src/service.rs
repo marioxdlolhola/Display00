@@ -1,9 +1,18 @@
-//! Instalación y control del servicio de usuario `display00d` (systemd --user).
+//! Instalación y control del daemon `display00d`.
+//!
+//! Tres casos:
+//! - **Gestionado**: una unidad de systemd aportada por un paquete o por NixOS. No se
+//!   escribe nada; solo `enable --now` / `disable --now`.
+//! - **systemd propio**: se copia el binario y se escribe una unidad de usuario.
+//! - **Sin systemd** (Void, Artix, Gentoo-OpenRC...): autoarranque XDG
+//!   (`~/.config/autostart`) y arranque inmediato desacoplado, con fichero de pid.
 
 use std::path::{Path, PathBuf};
-use std::process::Command;
+use std::process::{Command, Stdio};
+use std::sync::OnceLock;
 
 pub const UNIT: &str = "display00d.service";
+const BIN: &str = "display00d";
 
 fn home() -> PathBuf {
     std::env::var_os("HOME")
@@ -11,14 +20,68 @@ fn home() -> PathBuf {
         .unwrap_or_default()
 }
 
+fn config_home() -> PathBuf {
+    std::env::var_os("XDG_CONFIG_HOME")
+        .filter(|v| !v.is_empty())
+        .map(PathBuf::from)
+        .unwrap_or_else(|| home().join(".config"))
+}
+
 /// Copia instalada del daemon (independiente de la carpeta de compilación).
 pub fn installed_binary() -> PathBuf {
-    home().join(".local/share/display00/display00d")
+    home().join(".local/share/display00").join(BIN)
 }
 
 fn unit_path() -> PathBuf {
-    home().join(".config/systemd/user").join(UNIT)
+    config_home().join("systemd/user").join(UNIT)
 }
+
+fn autostart_path() -> PathBuf {
+    config_home().join("autostart/display00d.desktop")
+}
+
+/// Fichero con el pid del daemon (`$XDG_RUNTIME_DIR/display00d.pid`).
+pub fn pid_file() -> PathBuf {
+    std::env::var_os("XDG_RUNTIME_DIR")
+        .filter(|v| !v.is_empty())
+        .map(PathBuf::from)
+        .unwrap_or_else(std::env::temp_dir)
+        .join("display00d.pid")
+}
+
+/// Busca un ejecutable en `$PATH`.
+pub fn which(name: &str) -> Option<PathBuf> {
+    std::env::split_paths(&std::env::var_os("PATH")?)
+        .map(|d| d.join(name))
+        .find(|p| p.is_file())
+}
+
+/// Localiza el daemon: `$DISPLAY00D`, junto al ejecutable actual, rutas de sistema, `$PATH`.
+pub fn find_daemon() -> Result<PathBuf, String> {
+    let from_env = std::env::var_os("DISPLAY00D").map(PathBuf::from);
+    let sibling = std::env::current_exe().ok().map(|e| e.with_file_name(BIN));
+    let fixed = [
+        "/usr/bin/display00d",
+        "/usr/lib/display00/display00d",
+        "/usr/local/bin/display00d",
+    ]
+    .map(PathBuf::from);
+    from_env
+        .into_iter()
+        .chain(sibling)
+        .chain(fixed)
+        .chain(which(BIN))
+        .find(|p| p.is_file())
+        .ok_or_else(|| {
+            "No se encuentra display00d. Instálalo con el paquete o compílalo con: \
+             cargo build --release -p display00d"
+                .into()
+        })
+}
+
+// ---------------------------------------------------------------------------
+// Detección del entorno
+// ---------------------------------------------------------------------------
 
 fn systemctl(args: &[&str]) -> Result<String, String> {
     let out = Command::new("systemctl")
@@ -37,15 +100,106 @@ fn systemctl(args: &[&str]) -> Result<String, String> {
     }
 }
 
+/// ¿Hay un gestor de usuario de systemd utilizable? (se calcula una vez)
+pub fn has_systemd() -> bool {
+    static V: OnceLock<bool> = OnceLock::new();
+    *V.get_or_init(|| which("systemctl").is_some() && systemctl(&["show-environment"]).is_ok())
+}
+
+/// `"systemd"` o `"none"`.
+pub fn service_manager() -> &'static str {
+    if has_systemd() { "systemd" } else { "none" }
+}
+
+/// Unidad aportada por un paquete o por NixOS/Home Manager (no creada por nosotros).
+pub fn packaged_unit() -> Option<PathBuf> {
+    let dirs = [
+        "/usr/lib/systemd/user",
+        "/lib/systemd/user",
+        "/usr/local/lib/systemd/user",
+        "/etc/systemd/user",
+        "/run/current-system/sw/lib/systemd/user",
+        "/run/current-system/sw/share/systemd/user",
+    ];
+    if let Some(p) = dirs
+        .iter()
+        .map(|d| Path::new(d).join(UNIT))
+        .find(|p| p.exists())
+    {
+        return Some(p);
+    }
+    let ours = unit_path();
+    std::fs::canonicalize(&ours)
+        .is_ok_and(|real| real.starts_with("/nix/store"))
+        .then_some(ours)
+}
+
+/// ¿Gestiona la unidad otro (paquete / NixOS) y no nosotros?
+pub fn is_managed() -> bool {
+    has_systemd() && packaged_unit().is_some()
+}
+
+enum Mode {
+    Managed,
+    Systemd,
+    Autostart,
+}
+
+fn mode() -> Mode {
+    if !has_systemd() {
+        Mode::Autostart
+    } else if packaged_unit().is_some() {
+        Mode::Managed
+    } else {
+        Mode::Systemd
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Estado
+// ---------------------------------------------------------------------------
+
+fn read_pid() -> Option<u32> {
+    std::fs::read_to_string(pid_file())
+        .ok()?
+        .trim()
+        .parse()
+        .ok()
+}
+
+/// Pid del daemon si el fichero apunta a un proceso `display00d` vivo.
+fn running_pid() -> Option<u32> {
+    let pid = read_pid()?;
+    std::fs::read_to_string(format!("/proc/{pid}/comm"))
+        .is_ok_and(|c| c.trim_end() == BIN)
+        .then_some(pid)
+}
+
+/// Lo llama el daemon al arrancar, para poder pararlo sin systemd.
+pub fn write_pid_file() {
+    let _ = std::fs::write(pid_file(), std::process::id().to_string());
+}
+
 pub fn is_active() -> bool {
-    systemctl(&["is-active", UNIT]).is_ok()
+    match mode() {
+        Mode::Autostart => running_pid().is_some(),
+        _ => systemctl(&["is-active", UNIT]).is_ok(),
+    }
 }
 
 pub fn is_enabled() -> bool {
-    systemctl(&["is-enabled", UNIT]).is_ok()
+    match mode() {
+        Mode::Autostart => autostart_path().exists(),
+        _ => systemctl(&["is-enabled", UNIT]).is_ok(),
+    }
 }
 
-fn unit_contents(bin: &Path) -> String {
+// ---------------------------------------------------------------------------
+// Ficheros generados
+// ---------------------------------------------------------------------------
+
+/// Contenido de la unidad de usuario de systemd para el daemon en `exec`.
+pub fn unit_file(exec: &Path) -> String {
     format!(
         "[Unit]
 Description=Display00: autoconfiguración de monitores y modo tapa (Hyprland)
@@ -61,61 +215,227 @@ RestartSec=2
 [Install]
 WantedBy=default.target
 ",
-        bin.display()
+        exec.display()
     )
 }
 
-/// Instala (o actualiza) el daemon y lo arranca. Si ya está instalado, idéntico y en
-/// marcha no se reinicia (los ajustes se leen en vivo): así activar o desactivar una
-/// opción no corta el daemon ni suelta el bloqueo de la tapa.
-pub fn enable(source_binary: &Path) -> Result<(), String> {
+/// Entrada de autoarranque XDG para el daemon en `exec`.
+pub fn desktop_file(exec: &Path) -> String {
+    let e = exec.display().to_string();
+    let e = if e.contains(' ') {
+        format!("\"{e}\"")
+    } else {
+        e
+    };
+    format!(
+        "[Desktop Entry]
+Type=Application
+Name=Display00 (daemon)
+Comment=Autoconfiguración de monitores y modo tapa (Hyprland)
+Exec={e}
+Terminal=false
+NoDisplay=true
+X-GNOME-Autostart-enabled=true
+"
+    )
+}
+
+/// Rutas que sobreviven a la app (instaladas por paquete): se usan sin copiar.
+fn is_stable_path(p: &Path) -> bool {
+    ["/usr/", "/opt/", "/nix/store/", "/run/current-system/"]
+        .iter()
+        .any(|d| p.starts_with(d))
+        && std::env::var_os("APPIMAGE").is_none()
+}
+
+/// Binario a usar: el de sistema tal cual, o una copia en `~/.local/share/display00/`
+/// (AppImage, compilaciones locales). Devuelve la ruta y si cambió.
+fn install_binary(source: &Path) -> Result<(PathBuf, bool), String> {
+    if is_stable_path(source) {
+        return Ok((source.to_path_buf(), false));
+    }
     let bin = installed_binary();
     std::fs::create_dir_all(bin.parent().unwrap()).map_err(|e| e.to_string())?;
-    let new_bytes = std::fs::read(source_binary)
-        .map_err(|e| format!("No se pudo leer {}: {e}", source_binary.display()))?;
-    let same_bin = std::fs::read(&bin).is_ok_and(|old| old == new_bytes);
-    if !same_bin {
-        // Copia + rename: permite actualizar aunque el binario antiguo esté en ejecución.
-        let tmp = bin.with_extension("new");
-        std::fs::write(&tmp, &new_bytes)
-            .map_err(|e| format!("No se pudo copiar {}: {e}", source_binary.display()))?;
-        {
-            use std::os::unix::fs::PermissionsExt;
-            std::fs::set_permissions(&tmp, std::fs::Permissions::from_mode(0o755))
-                .map_err(|e| e.to_string())?;
-        }
-        std::fs::rename(&tmp, &bin).map_err(|e| e.to_string())?;
+    let new_bytes =
+        std::fs::read(source).map_err(|e| format!("No se pudo leer {}: {e}", source.display()))?;
+    if std::fs::read(&bin).is_ok_and(|old| old == new_bytes) {
+        return Ok((bin, false));
     }
+    // Copia + rename: permite actualizar aunque el binario antiguo esté en ejecución.
+    let tmp = bin.with_extension("new");
+    std::fs::write(&tmp, &new_bytes)
+        .map_err(|e| format!("No se pudo copiar {}: {e}", source.display()))?;
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&tmp, std::fs::Permissions::from_mode(0o755))
+            .map_err(|e| e.to_string())?;
+    }
+    std::fs::rename(&tmp, &bin).map_err(|e| e.to_string())?;
+    Ok((bin, true))
+}
 
-    let unit = unit_path();
-    let unit_text = unit_contents(&bin);
-    let same_unit = std::fs::read_to_string(&unit).is_ok_and(|t| t == unit_text);
-    if same_bin && same_unit && is_enabled() && is_active() {
+fn write_if_changed(path: &Path, text: &str) -> Result<bool, String> {
+    if std::fs::read_to_string(path).is_ok_and(|t| t == text) {
+        return Ok(false);
+    }
+    std::fs::create_dir_all(path.parent().unwrap()).map_err(|e| e.to_string())?;
+    std::fs::write(path, text)
+        .map_err(|e| format!("No se pudo escribir {}: {e}", path.display()))?;
+    Ok(true)
+}
+
+// ---------------------------------------------------------------------------
+// Activar / desactivar
+// ---------------------------------------------------------------------------
+
+fn enable_managed() -> Result<(), String> {
+    if is_active() && is_enabled() {
         return Ok(());
     }
-    std::fs::create_dir_all(unit.parent().unwrap()).map_err(|e| e.to_string())?;
-    std::fs::write(&unit, unit_text).map_err(|e| e.to_string())?;
+    // En NixOS `enable` puede fallar con unidades del store: basta con arrancarla (el
+    // daemon no hace nada si todas las funciones están apagadas).
+    if systemctl(&["enable", "--now", UNIT]).is_err() {
+        systemctl(&["start", UNIT])?;
+    }
+    Ok(())
+}
 
+fn enable_systemd(source: &Path) -> Result<(), String> {
+    let (bin, bin_changed) = install_binary(source)?;
+    let unit = unit_path();
+    let unit_text = unit_file(&bin);
+    let unit_changed = std::fs::read_to_string(&unit).map_or(true, |t| t != unit_text);
+    if !bin_changed && !unit_changed && is_enabled() && is_active() {
+        return Ok(());
+    }
+    write_if_changed(&unit, &unit_text)?;
     systemctl(&["daemon-reload"])?;
     systemctl(&["enable", UNIT])?;
     systemctl(&["restart", UNIT])?;
     Ok(())
 }
 
+fn spawn_detached(bin: &Path) -> Result<(), String> {
+    use std::os::unix::process::CommandExt;
+    // `setsid` (util-linux) sin `-f` no hace fork aquí: el pid del hijo es el del daemon.
+    let mut cmd = match which("setsid") {
+        Some(s) => {
+            let mut c = Command::new(s);
+            c.arg(bin);
+            c
+        }
+        None => {
+            let mut c = Command::new(bin);
+            c.process_group(0);
+            c
+        }
+    };
+    let child = cmd
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .map_err(|e| format!("No se pudo arrancar {}: {e}", bin.display()))?;
+    let _ = std::fs::write(pid_file(), child.id().to_string());
+    Ok(())
+}
+
+fn enable_autostart(source: &Path) -> Result<(), String> {
+    let (bin, changed) = install_binary(source)?;
+    write_if_changed(&autostart_path(), &desktop_file(&bin))?;
+    if changed && let Some(pid) = running_pid() {
+        let _ = Command::new("kill").arg(pid.to_string()).status();
+        let _ = std::fs::remove_file(pid_file());
+    }
+    if running_pid().is_none() {
+        spawn_detached(&bin)?;
+    }
+    Ok(())
+}
+
+/// Instala (o actualiza) el daemon y lo arranca. Si ya está instalado, idéntico y en
+/// marcha no se reinicia (los ajustes se leen en vivo): así activar o desactivar una
+/// opción no corta el daemon ni suelta el bloqueo de la tapa.
+pub fn enable(source_binary: Option<&Path>) -> Result<(), String> {
+    let need = |s: Option<&Path>| -> Result<PathBuf, String> {
+        s.map(Path::to_path_buf).map_or_else(find_daemon, Ok)
+    };
+    match mode() {
+        Mode::Managed => enable_managed(),
+        Mode::Systemd => enable_systemd(&need(source_binary)?),
+        Mode::Autostart => enable_autostart(&need(source_binary)?),
+    }
+}
+
 /// Para y desactiva el daemon. Antes de parar, el daemon no restaura nada: si la tapa
 /// está cerrada con el externo activo, el usuario sigue con el externo como único.
 pub fn disable() -> Result<(), String> {
-    if unit_path().exists() {
-        systemctl(&["disable", "--now", UNIT])?;
+    match mode() {
+        Mode::Managed => {
+            if systemctl(&["disable", "--now", UNIT]).is_err() {
+                systemctl(&["stop", UNIT])?;
+            }
+        }
+        Mode::Systemd => {
+            if unit_path().exists() {
+                systemctl(&["disable", "--now", UNIT])?;
+            }
+        }
+        Mode::Autostart => {
+            let _ = std::fs::remove_file(autostart_path());
+            if let Some(pid) = running_pid() {
+                let _ = Command::new("kill").arg(pid.to_string()).status();
+            }
+            let _ = std::fs::remove_file(pid_file());
+        }
     }
     Ok(())
 }
 
 /// Arranca o para el daemon según los ajustes (lo necesita cualquier función activa).
-pub fn sync(settings: &crate::settings::Settings, source_binary: &Path) -> Result<(), String> {
+pub fn sync(
+    settings: &crate::settings::Settings,
+    source_binary: Option<&Path>,
+) -> Result<(), String> {
     if settings.needs_daemon() {
         enable(source_binary)
     } else {
         disable()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn unidad_generada() {
+        let u = unit_file(Path::new("/usr/bin/display00d"));
+        assert!(u.contains("ExecStart=/usr/bin/display00d\n"));
+        for k in [
+            "Restart=always",
+            "KillMode=process",
+            "WantedBy=default.target",
+        ] {
+            assert!(u.contains(k), "{k}");
+        }
+    }
+
+    #[test]
+    fn desktop_con_espacios() {
+        let d = desktop_file(Path::new("/tmp/a b/display00d"));
+        assert!(d.contains("Exec=\"/tmp/a b/display00d\"\n"), "{d}");
+        assert!(d.starts_with("[Desktop Entry]"));
+    }
+
+    #[test]
+    fn rutas_estables() {
+        assert!(is_stable_path(Path::new("/usr/bin/display00d")));
+        assert!(!is_stable_path(Path::new(
+            "/tmp/.mount_x/usr/bin/display00d"
+        )));
+        assert!(!is_stable_path(Path::new(
+            "/home/u/target/release/display00d"
+        )));
     }
 }

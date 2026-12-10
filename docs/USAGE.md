@@ -1,0 +1,96 @@
+# Guía de uso
+
+## Pantalla principal
+
+- **Lienzo**: muestra los monitores a escala. Arrastra una pantalla para moverla.
+- **Pestañas de monitores** (arriba): una por pantalla; la seleccionada se edita en el panel lateral.
+- **Barra superior**: Organizar, Deshacer, vista previa de la configuración, releer pantallas, atajos de teclado, tema y Ajustes.
+- **Barra inferior**: **Descartar** (Esc) y **Aplicar** (Ctrl+Intro).
+
+## Colocar pantallas
+
+- **Imán**: al arrastrar, las pantallas se enganchan a bordes, alineaciones y centros (se muestran guías). Al soltar nunca quedan sueltas ni solapadas.
+- **Ctrl + arrastrar**: movimiento libre, sin imán.
+- **Organizar**: coloca las pantallas activas una junto a otra, en fila y sin huecos.
+- **Deshacer** (Ctrl+Z): revierte el último cambio aún no aplicado.
+
+### Atajos de teclado
+
+| Atajo | Acción |
+|---|---|
+| Flechas | mover la pantalla seleccionada 10 px |
+| Mayús + flechas | mover en pasos de 100 px |
+| Ctrl + arrastrar | mover sin imán |
+| Ctrl + Intro (o Ctrl + S) | aplicar cambios |
+| Esc | descartar cambios |
+| Ctrl + Z | deshacer |
+| Tab | cambiar entre pantallas y controles |
+
+## Propiedades de una pantalla
+
+Panel con secciones **Modo de visualización**, **Imagen** y **Posición**:
+
+- **Resolución** y **frecuencia de actualización** se eligen por separado: primero la resolución (de mayor a menor) y luego las frecuencias disponibles para ella.
+- **Escala** en porcentaje. Solo se ofrecen las escalas **válidas** para el modo actual: Hyprland exige que ancho/escala y alto/escala sean (casi) enteros. Se muestra la resolución lógica resultante. Si cambias la resolución y la escala deja de ser válida, se elige la válida más cercana.
+- **Rotación** y **frecuencia variable (VRR)**.
+- **Activar / desactivar** cada pantalla.
+
+### Duplicar pantalla
+
+Solo en **pantallas externas**: el selector *Extender / Duplicar* permite que una pantalla HDMI/DP muestre lo mismo que la del portátil u otra externa. La pantalla interna no puede duplicar a otra.
+
+Si una externa duplica la del portátil y cierras la tapa (con el modo tapa activo), la externa pasa a ser la principal y vuelve a duplicar al abrir la tapa.
+
+## Aplicar y confirmar
+
+1. **Aplicar** envía la configuración a Hyprland en caliente.
+2. Aparece un diálogo con cuenta atrás de **15 s**. Pulsa **Mantener cambios** (Intro) o **Revertir** (Esc).
+3. Si no confirmas (o te quedas sin imagen), se **revierte sola**: la cuenta atrás corre en el backend.
+4. Al confirmar se escribe `~/.config/hypr/monitors.lua` o `monitors.conf` (con copia `.bak`), conservando las reglas de los monitores que no están conectados, y la disposición queda guardada para esa combinación de monitores.
+
+Si Hyprland no carga ese archivo, aparece el aviso de include; ver [INSTALL.md](INSTALL.md#hacer-que-hyprland-cargue-el-archivo-de-monitores). La **vista previa** (barra superior) muestra la configuración generada en formato Lua y conf.
+
+Display00 usa Lua (`hyprctl eval`) si existe `~/.config/hypr/hyprland.lua` y Hyprland es 0.55 o superior; en cualquier otro caso usa el formato clásico (`hyprctl keyword`).
+
+## Memoria y autoconfiguración
+
+Cada monitor se identifica por su **EDID** (fabricante, modelo y nº de serie) y recuerda resolución, refresco, escala, rotación, VRR y última posición. Cada **combinación de monitores conectados** (perfil) recuerda su disposición exacta (posiciones y cuáles están activos).
+
+Con la autoconfiguración activa (**Ajustes → Automatización → Configurar los monitores al conectarlos**, activada por defecto), el daemon actúa **solo cuando cambia el conjunto de monitores** (nunca pisa lo que pruebas en la app):
+
+1. Si la combinación ya tiene perfil, se restaura tal cual.
+2. Si no, cada monitor conocido recupera su configuración y cada monitor nuevo se pone a su máxima resolución y, dentro de ella, la máxima frecuencia. Los que no estaban vuelven a su última posición X/Y si no se solapa con otro; si no, a la derecha. El resultado se guarda.
+3. Al confirmar cambios en la app, se guardan para esa combinación.
+
+La primera vez, la memoria se inicializa con la configuración actual y la de `monitors.lua`, sin cambiar nada.
+
+En **Ajustes → Monitores recordados** puedes ver lo guardado de cada monitor y pulsar **Olvidar**: la próxima vez que se conecte se tratará como nuevo.
+
+## Modo tapa
+
+Se activa en la pantalla **interna** (tarjeta "Tapa del portátil" → **Apagar al cerrar la tapa**). La app activa el servicio `display00d` y mientras está activo **bloquea la acción de tapa de logind**, así que cerrar la tapa nunca suspende el equipo.
+
+| Tapa | Monitor externo activo | Resultado |
+|---|---|---|
+| Cerrada | Sí | la interna se desactiva; el externo queda como único (si lo duplicaba, deja de duplicar mientras tanto) |
+| Cerrada | No (se apaga o desconecta) | tras **3 s de gracia** se reactiva la interna con DPMS apagado (nunca quedan 0 salidas) y se bloquea la sesión |
+| Abierta | Cualquiera | la interna vuelve a estar activa y encendida; se restauran los espejos |
+
+Detalles:
+
+- **Gracia de 3 s**: si el externo se desconecta y reconecta con la tapa cerrada (parpadeo de cable o de la TV), no se enciende la interna.
+- **Bloqueo**: opcional (**Bloquear la sesión**). Se lanza con las pantallas estables (1,5 s sin altas/bajas) y solo si no hay ya un bloqueador en marcha. El comando por defecto es `loginctl lock-session`; si falla y `hyprlock` está instalado, se usa `hyprlock` como alternativa.
+- El daemon escucha los eventos de Hyprland, lee la tapa en ACPI y recalcula todo en cada cambio (y cada 5 s), así que no depende de no perderse eventos.
+- Si tu configuración de Hyprland ya tiene binds `switch:on/off:Lid Switch`, desactívalos: la app avisa si los detecta.
+- Al desactivar el modo tapa se restaura la pantalla interna.
+
+## Colores correctos por HDMI
+
+Por HDMI, los modos que coinciden con un formato de televisión (1080p a 60/120 Hz exactos, 720p, 4K a 60 Hz…) se envían con rango de color limitado y el negro se ve gris. Al aplicar un modo en HDMI, Display00 usa automáticamente el equivalente "de PC" (p. ej. 119,98 Hz) o, si no existe, un modeline CVT de borrado reducido. No hay nada que configurar. Más en [TROUBLESHOOTING.md](TROUBLESHOOTING.md#los-colores-o-el-contraste-cambian-por-hdmi).
+
+## Ajustes
+
+- **Apariencia → Tema**: claro, oscuro o "Sistema" (sigue al escritorio). También con el botón de la barra superior.
+- **Automatización**: autoconfiguración al conectar monitores.
+- **Monitores recordados**: lo que Display00 sabe de cada monitor.
+- **Acerca de / Sistema**: versión, versión de Hyprland, tipo de configuración (Lua o clásica), archivo de monitores y estado del servicio.

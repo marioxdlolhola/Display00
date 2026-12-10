@@ -1,6 +1,6 @@
 mod watch;
 
-use display00_core::ipc::Hyprland;
+use display00_core::ipc::{Flavor, Hyprland};
 use display00_core::settings::Settings;
 use display00_core::{Monitor, config, lid, profiles, service};
 use serde::Serialize;
@@ -78,24 +78,15 @@ async fn lid_status() -> Result<LidStatus, String> {
     })
 }
 
-/// Activa o desactiva el modo tapa (instala/arranca o para el daemon).
-fn daemon_binary() -> Result<std::path::PathBuf, String> {
-    let exe = std::env::current_exe().map_err(|e| e.to_string())?;
-    let daemon = exe.with_file_name("display00d");
-    if daemon.exists() {
-        Ok(daemon)
-    } else {
-        Err(format!(
-            "No se encuentra {}. Compílalo con: cargo build --release -p display00d",
-            daemon.display()
-        ))
-    }
-}
-
-/// Guarda los ajustes y arranca/para el daemon según haga falta.
+/// Guarda los ajustes y arranca/para el daemon según haga falta. Si la unidad la gestiona
+/// un paquete (o no hace falta el daemon) no se necesita localizar el binario.
 fn store_settings(settings: &Settings) -> Result<(), String> {
     settings.save()?;
-    service::sync(settings, &daemon_binary()?)
+    let bin = service::find_daemon().ok();
+    if bin.is_none() && settings.needs_daemon() && !service::is_managed() {
+        return Err(service::find_daemon().unwrap_err());
+    }
+    service::sync(settings, bin.as_deref())
 }
 
 /// Activa o desactiva el modo tapa.
@@ -160,6 +151,51 @@ async fn forget_monitor(id: String) -> Result<(), String> {
     let mut db = profiles::Db::load().unwrap_or_default();
     db.forget(&id);
     db.save()
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct SystemInfo {
+    flavor: Flavor,
+    hyprland_version: String,
+    include: config::IncludeStatus,
+    lid_available: bool,
+    /// `systemd` o `none`.
+    service_manager: &'static str,
+    /// La unidad la aporta un paquete o NixOS, no Display00.
+    service_managed: bool,
+    /// Comando de bloqueo sugerido por defecto en este sistema.
+    lock_command: String,
+}
+
+/// Información del entorno para que la interfaz adapte avisos y opciones.
+#[tauri::command]
+async fn system_info() -> SystemInfo {
+    let hypr = Hyprland::discover().ok();
+    let include = config::include_status();
+    let lock_command =
+        if service::which("loginctl").is_none() && service::which("hyprlock").is_some() {
+            "hyprlock"
+        } else {
+            "loginctl lock-session"
+        };
+    SystemInfo {
+        flavor: hypr.as_ref().map_or(include.flavor, Hyprland::flavor),
+        hyprland_version: hypr
+            .and_then(|h| h.version())
+            .unwrap_or_else(|| "desconocida".into()),
+        include,
+        lid_available: lid::available(),
+        service_manager: service::service_manager(),
+        service_managed: service::is_managed(),
+        lock_command: lock_command.into(),
+    }
+}
+
+/// Añade a la configuración de Hyprland la línea que carga los monitores guardados.
+#[tauri::command]
+async fn add_include() -> Result<(), String> {
+    config::add_include()
 }
 
 #[tauri::command]
@@ -293,7 +329,9 @@ pub fn run() {
             revert_apply,
             set_auto_configure,
             known_monitors,
-            forget_monitor
+            forget_monitor,
+            system_info,
+            add_include
         ])
         .run(tauri::generate_context!())
         .expect("error al iniciar Display00");

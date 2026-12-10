@@ -20,6 +20,7 @@ use display00_core::clamshell::{Clamshell, log};
 use display00_core::ipc::Hyprland;
 use display00_core::lid::{self, Lid};
 use display00_core::profiles::AutoConfig;
+use display00_core::service;
 use display00_core::settings::Settings;
 
 const POLL: Duration = Duration::from_secs(1);
@@ -34,37 +35,52 @@ enum Msg {
 
 /// Inhibidor de logind para la tapa. `cat` lee de una tubería nuestra: si el daemon muere
 /// por cualquier motivo, la tubería se cierra, `cat` termina y el bloqueo se libera solo.
-struct Inhibitor(Option<Child>);
+struct Inhibitor {
+    child: Option<Child>,
+    warned: bool,
+}
+
+/// Programas que piden un inhibidor a logind (systemd) o a elogind.
+const INHIBIT_TOOLS: [&str; 2] = ["systemd-inhibit", "elogind-inhibit"];
 
 impl Inhibitor {
+    fn spawn() -> Option<Child> {
+        INHIBIT_TOOLS.iter().find_map(|tool| {
+            Command::new(tool)
+                .args([
+                    "--what=handle-lid-switch",
+                    "--who=Display00",
+                    "--why=Display00 gestiona la tapa del portátil",
+                    "--mode=block",
+                    "cat",
+                ])
+                .stdin(Stdio::piped())
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .spawn()
+                .ok()
+        })
+    }
+
     fn set(&mut self, on: bool) {
-        if let Some(c) = self.0.as_mut()
+        if let Some(c) = self.child.as_mut()
             && matches!(c.try_wait(), Ok(Some(_)))
         {
-            self.0 = None; // murió: se vuelve a pedir si hace falta
+            self.child = None; // murió: se vuelve a pedir si hace falta
         }
-        match (on, self.0.is_some()) {
-            (true, false) => {
-                let child = Command::new("systemd-inhibit")
-                    .args([
-                        "--what=handle-lid-switch",
-                        "--who=Display00",
-                        "--why=Display00 gestiona la tapa del portátil",
-                        "--mode=block",
-                        "cat",
-                    ])
-                    .stdin(Stdio::piped())
-                    .stdout(Stdio::null())
-                    .spawn();
-                match child {
-                    Ok(c) => self.0 = Some(c),
-                    Err(e) => log(&format!(
-                        "aviso: no se pudo bloquear la tapa en logind: {e}"
-                    )),
+        match (on, self.child.is_some()) {
+            (true, false) => match Self::spawn() {
+                Some(c) => self.child = Some(c),
+                None if !self.warned => {
+                    self.warned = true;
+                    log(
+                        "aviso: no hay systemd-inhibit ni elogind-inhibit; la tapa no se bloquea en logind",
+                    );
                 }
-            }
+                None => {}
+            },
             (false, true) => {
-                if let Some(mut c) = self.0.take() {
+                if let Some(mut c) = self.child.take() {
                     let _ = c.kill();
                     let _ = c.wait();
                 }
@@ -204,7 +220,11 @@ fn main() {
         println!("display00d {}", env!("CARGO_PKG_VERSION"));
         return;
     }
-    let mut inhibitor = Inhibitor(None);
+    service::write_pid_file();
+    let mut inhibitor = Inhibitor {
+        child: None,
+        warned: false,
+    };
     loop {
         run_session(wait_for_hyprland(), &mut inhibitor);
     }

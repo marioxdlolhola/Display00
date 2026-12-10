@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from "react";
-import { forgetMonitor, getSettings, knownMonitors, setAutoConfigure } from "../lib/api";
-import type { KnownMonitor, Settings } from "../lib/types";
+import { forgetMonitor, getSettings, knownMonitors, setAutoConfigure, systemInfo } from "../lib/api";
+import pkg from "../../package.json";
+import type { KnownMonitor, Settings, SystemInfo } from "../lib/types";
 import "./dialogs.css";
 import { IconAuto, IconMonitor, IconMoon, IconSun } from "./icons";
 import { THEME_LABEL, type Theme, useTheme } from "../lib/theme";
@@ -89,11 +90,13 @@ export function SettingsDialog({ onClose }: Props) {
   const [theme, setTheme] = useTheme();
   const [settings, setSettings] = useState<Settings | null>(null);
   const [known, setKnown] = useState<KnownMonitor[]>([]);
+  const [sys, setSys] = useState<SystemInfo | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
   const load = () => {
     getSettings().then(setSettings).catch((e) => setError(String(e)));
+    systemInfo().then(setSys);
     knownMonitors().then(setKnown).catch((e) => setError(String(e)));
   };
   useEffect(load, []);
@@ -223,6 +226,42 @@ export function SettingsDialog({ onClose }: Props) {
                 ))}
               </ul>
             )}
+          </section>
+
+          <section className="dlg-section">
+            <div className="dlg-section-head">
+              <h3>Acerca de / Sistema</h3>
+            </div>
+            <div className="dlg-card">
+              <dl className="about-list">
+                <dt>Display00</dt>
+                <dd>v{pkg.version}</dd>
+                {sys && (
+                  <>
+                    <dt>Hyprland</dt>
+                    <dd>{sys.hyprlandVersion || "desconocida"}</dd>
+                    <dt>Configuración</dt>
+                    <dd>{sys.flavor === "lua" ? "Lua" : "Clásico (hyprland.conf)"}</dd>
+                    <dt>Archivo de monitores</dt>
+                    <dd className="mono">{sys.include.file}</dd>
+                    <dt>Servicio</dt>
+                    <dd>
+                      {sys.serviceManager === "systemd"
+                        ? "systemd"
+                        : "Sin systemd: autoarranque XDG"}
+                      {" · "}
+                      {sys.serviceManaged ? "gestionado por el paquete del sistema" : "no gestionado por el paquete"}
+                    </dd>
+                  </>
+                )}
+                <dt>Repositorio</dt>
+                <dd className="mono">
+                  <a href="https://github.com/marioxdlolhola/Display00" target="_blank" rel="noreferrer">
+                    https://github.com/marioxdlolhola/Display00
+                  </a>
+                </dd>
+              </dl>
+            </div>
           </section>
 
           {error && <p className="dlg-error">{error}</p>}

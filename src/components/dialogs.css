@@ -140,3 +140,10 @@
 }
 .keys-body { width: min(520px, 90vw); }
 .keys-body h2 { font-size: var(--fs-lg); font-weight: 650; }
+
+/* Acerca de / Sistema */
+.about-list { display: grid; grid-template-columns: max-content 1fr; gap: 8px 16px; margin: 0; font-size: var(--fs-md); }
+.about-list dt { color: var(--muted); }
+.about-list dd { margin: 0; min-width: 0; word-break: break-all; user-select: text; }
+.about-list .mono { font-family: var(--font-mono); font-size: var(--fs-xs); }
+.about-list a { color: var(--accent, inherit); }

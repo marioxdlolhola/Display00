@@ -397,3 +397,21 @@ input.invalid { border-color: var(--danger); }
 .logical strong { color: var(--text); font-weight: 600; }
 .action-bar { z-index: 20; }
 .toast { z-index: 60; }
+
+/* Aviso: Hyprland no carga el archivo de monitores */
+.include-banner {
+  display: flex; gap: 16px; align-items: flex-start; justify-content: space-between;
+  margin: 8px 12px 0; padding: 12px 14px; border-radius: var(--radius, 10px);
+  background: var(--warning-soft); border: 1px solid var(--warning-border);
+  font-size: var(--fs-md);
+}
+.include-main { display: flex; flex-direction: column; gap: 6px; min-width: 0; flex: 1; }
+.include-main strong { color: var(--warning); font-weight: 600; }
+.include-main p { margin: 0; color: var(--text); }
+.include-main code { font-family: var(--font-mono); font-size: var(--fs-xs); word-break: break-all; }
+.include-line {
+  display: flex; align-items: center; gap: 8px; padding: 6px 8px 6px 10px;
+  background: var(--surface-2); border: 1px solid var(--border); border-radius: 8px;
+}
+.include-line code { flex: 1; user-select: all; }
+.include-actions { display: flex; gap: 8px; align-items: center; flex: none; }

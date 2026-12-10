@@ -68,3 +68,22 @@ export interface KnownMonitor {
   connected: boolean;
   profiles: number;
 }
+
+export interface IncludeInfo {
+  flavor: "lua" | "classic";
+  file: string;
+  main: string;
+  included: boolean;
+  writable: boolean;
+  line: string;
+}
+
+export interface SystemInfo {
+  flavor: "lua" | "classic";
+  hyprlandVersion: string;
+  include: IncludeInfo;
+  lidAvailable: boolean;
+  serviceManager: "systemd" | "none";
+  serviceManaged: boolean;
+  lockCommand: string;
+}

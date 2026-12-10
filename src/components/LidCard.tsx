@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react";
 import { listen } from "@tauri-apps/api/event";
-import { getSettings, lidStatus, saveSettings, setLidMode } from "../lib/api";
+import { getSettings, lidStatus, systemInfo, saveSettings, setLidMode } from "../lib/api";
 import type { LidStatus, Settings } from "../lib/types";
 
 /** Tarjeta del modo tapa: solo se muestra en la pantalla interna del portátil. */
@@ -9,8 +9,14 @@ export function LidCard() {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [settings, setSettings] = useState<Settings | null>(null);
+  const [available, setAvailable] = useState(true);
 
   useEffect(() => {
+    systemInfo().then((i) => i && setAvailable(i.lidAvailable));
+  }, []);
+
+  useEffect(() => {
+    if (!available) return;
     const load = () => lidStatus().then(setStatus).catch((e) => setError(String(e)));
     load();
     getSettings().then(setSettings).catch((e) => setError(String(e)));
@@ -21,9 +27,9 @@ export function LidCard() {
       clearInterval(t);
       un.then((f) => f());
     };
-  }, []);
+  }, [available]);
 
-  if (!status || !status.lid) return null;
+  if (!available || !status || !status.lid) return null;
 
   const toggle = async (enabled: boolean) => {
     setBusy(true);

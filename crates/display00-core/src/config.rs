@@ -1,9 +1,11 @@
 //! Generación, aplicación y guardado de la configuración de monitores.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
+
+use serde::Serialize;
 
 use crate::clamshell;
-use crate::ipc::Hyprland;
+use crate::ipc::{Flavor, Hyprland, MonitorCmd, config_dir, detect_flavor};
 use crate::monitor::Monitor;
 
 fn mode_or_preferred(m: &Monitor) -> String {
@@ -36,10 +38,10 @@ pub fn lua_rule(m: &Monitor) -> String {
     s
 }
 
-/// Regla en formato clásico `hyprland.conf`.
-pub fn conf_rule(m: &Monitor) -> String {
+/// Argumento de `hyprctl keyword monitor` (la regla clásica sin `monitor=`).
+pub fn classic_keyword(m: &Monitor) -> String {
     if m.disabled {
-        return format!("monitor={},disable\n", m.output_id());
+        return format!("{},disable", m.output_id());
     }
     let mirror = m
         .mirror
@@ -47,7 +49,7 @@ pub fn conf_rule(m: &Monitor) -> String {
         .map(|src| format!(",mirror,{src}"))
         .unwrap_or_default();
     format!(
-        "monitor={},{},{}x{},{},transform,{},vrr,{}{mirror}\n",
+        "{},{},{}x{},{},transform,{},vrr,{}{mirror}",
         m.output_id(),
         mode_or_preferred(m),
         m.x,
@@ -56,6 +58,18 @@ pub fn conf_rule(m: &Monitor) -> String {
         m.transform,
         u8::from(m.vrr)
     )
+}
+
+/// Regla en formato clásico `hyprland.conf`.
+pub fn conf_rule(m: &Monitor) -> String {
+    format!("monitor={}\n", classic_keyword(m))
+}
+
+fn cmd(m: &Monitor) -> MonitorCmd {
+    MonitorCmd {
+        lua: lua_rule(m),
+        classic: classic_keyword(m),
+    }
 }
 
 fn trim_float(v: f64) -> String {
@@ -104,46 +118,41 @@ pub fn apply_partial(hypr: &Hyprland, monitors: &[Monitor]) -> Result<(), String
     // quede sin salidas a mitad del cambio.
     // Orden: pantallas normales, después las que duplican (su origen ya existe) y por
     // último las que se desactivan.
-    let mut lua = String::new();
-    for m in monitors
-        .iter()
-        .filter(|m| !m.disabled && m.mirror.is_none())
-    {
-        lua.push_str(&lua_rule(m));
-    }
-    for m in monitors
-        .iter()
-        .filter(|m| !m.disabled && m.mirror.is_some())
-    {
-        lua.push_str(&lua_rule(m));
-    }
-    for m in monitors.iter().filter(|m| m.disabled) {
-        if !clamshell::is_held(m) {
-            lua.push_str(&lua_rule(m));
-        }
-    }
-    hypr.eval(&lua)
+    let mut cmds: Vec<MonitorCmd> = Vec::new();
+    cmds.extend(
+        monitors
+            .iter()
+            .filter(|m| !m.disabled && m.mirror.is_none())
+            .map(cmd),
+    );
+    cmds.extend(
+        monitors
+            .iter()
+            .filter(|m| !m.disabled && m.mirror.is_some())
+            .map(cmd),
+    );
+    cmds.extend(
+        monitors
+            .iter()
+            .filter(|m| m.disabled && !clamshell::is_held(m))
+            .map(cmd),
+    );
+    hypr.apply_monitor_cmds(&cmds)
 }
 
 // ---------------------------------------------------------------------------
 // Guardar en disco
 // ---------------------------------------------------------------------------
 
-fn hypr_dir() -> PathBuf {
-    std::env::var_os("XDG_CONFIG_HOME")
-        .map(PathBuf::from)
-        .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".config")))
-        .unwrap_or_default()
-        .join("hypr")
-}
-
 /// Fichero de monitores: `monitors.lua` si la config es Lua, si no `monitors.conf`.
 pub fn target_file() -> PathBuf {
-    let dir = hypr_dir();
-    if dir.join("hyprland.lua").exists() {
-        dir.join("monitors.lua")
-    } else {
-        dir.join("monitors.conf")
+    monitors_file(&config_dir())
+}
+
+fn monitors_file(dir: &Path) -> PathBuf {
+    match detect_flavor(dir) {
+        Flavor::Lua => dir.join("monitors.lua"),
+        Flavor::Classic => dir.join("monitors.conf"),
     }
 }
 
@@ -278,6 +287,211 @@ pub fn save(monitors: &[Monitor]) -> Result<PathBuf, String> {
     Ok(path)
 }
 
+// ---------------------------------------------------------------------------
+// Comprobar / añadir el include del fichero de monitores en la config principal
+// ---------------------------------------------------------------------------
+
+/// Si la configuración principal carga el fichero de monitores de Display00.
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct IncludeStatus {
+    pub flavor: Flavor,
+    /// Fichero de monitores que escribe Display00.
+    pub file: PathBuf,
+    /// Configuración principal (`hyprland.lua` / `hyprland.conf`).
+    pub main: PathBuf,
+    pub included: bool,
+    /// `false` si la config principal es de solo lectura (p. ej. NixOS / Home Manager).
+    pub writable: bool,
+    /// Línea que hay que añadir a la config principal.
+    pub line: String,
+}
+
+pub fn include_status() -> IncludeStatus {
+    include_status_in(&config_dir())
+}
+
+fn tilde(p: &Path) -> String {
+    match std::env::var_os("HOME").map(PathBuf::from) {
+        Some(h) if p.starts_with(&h) => format!("~/{}", p.strip_prefix(h).unwrap().display()),
+        _ => p.display().to_string(),
+    }
+}
+
+/// Líneas de código (sin comentarios ni vacías).
+fn code_lines(src: &str, comment: &str) -> Vec<String> {
+    src.lines()
+        .map(str::trim)
+        .filter(|l| !l.is_empty() && !l.starts_with(comment))
+        .map(str::to_owned)
+        .collect()
+}
+
+/// ¿Esta línea carga el fichero de monitores `monitors.(lua|conf)` de la carpeta?
+fn line_includes(flavor: Flavor, line: &str, file: &Path) -> bool {
+    let name = file.file_name().and_then(|n| n.to_str()).unwrap_or("");
+    match flavor {
+        Flavor::Lua => {
+            // `require("monitors")` (relativo a la carpeta) o la ruta completa; no
+            // `config.monitors`, que es otro fichero.
+            (line.contains("require") || line.contains("dofile") || line.contains("loadfile"))
+                && (line.contains(name)
+                    || line.contains("\"monitors\"")
+                    || line.contains("'monitors'"))
+                && !line.contains("config.monitors")
+                && !line.contains("config/monitors")
+        }
+        Flavor::Classic => {
+            let Some(path) = source_path(line) else {
+                return false;
+            };
+            path.ends_with(name) || (path.ends_with("/*.conf") && path.contains("hypr"))
+        }
+    }
+}
+
+fn source_path(line: &str) -> Option<&str> {
+    let v = line
+        .strip_prefix("source")?
+        .trim_start()
+        .strip_prefix('=')?;
+    Some(v.trim())
+}
+
+/// Ficheros que carga una línea (un nivel de profundidad).
+fn sourced_file(flavor: Flavor, line: &str, dir: &Path) -> Option<PathBuf> {
+    match flavor {
+        Flavor::Classic => {
+            let p = source_path(line)?;
+            let p = match p.strip_prefix("~/") {
+                Some(rest) => PathBuf::from(std::env::var_os("HOME")?).join(rest),
+                None => dir.join(p),
+            };
+            Some(p)
+        }
+        Flavor::Lua => {
+            let rest = line.split("require").nth(1)?;
+            let name = rest.split(['"', '\'']).nth(1)?;
+            let rel = name.replace('.', "/");
+            [format!("{rel}.lua"), format!("{rel}/init.lua")]
+                .into_iter()
+                .map(|f| dir.join(f))
+                .find(|p| p.exists())
+        }
+    }
+}
+
+fn is_included(flavor: Flavor, dir: &Path, main_src: &str, file: &Path) -> bool {
+    let comment = if flavor == Flavor::Lua { "--" } else { "#" };
+    let lines = code_lines(main_src, comment);
+    if lines.iter().any(|l| line_includes(flavor, l, file)) {
+        return true;
+    }
+    lines
+        .iter()
+        .filter_map(|l| sourced_file(flavor, l, dir))
+        .filter_map(|p| std::fs::read_to_string(p).ok())
+        .any(|src| {
+            code_lines(&src, comment)
+                .iter()
+                .any(|l| line_includes(flavor, l, file))
+        })
+}
+
+/// ¿Se puede escribir en el fichero? No si es de solo lectura o vive en /nix/store.
+fn is_writable(path: &Path) -> bool {
+    let Ok(real) = std::fs::canonicalize(path) else {
+        return false;
+    };
+    if real.starts_with("/nix/store") {
+        return false;
+    }
+    std::fs::metadata(&real).is_ok_and(|m| !m.permissions().readonly())
+        && std::fs::OpenOptions::new().append(true).open(&real).is_ok()
+}
+
+pub fn include_status_in(dir: &Path) -> IncludeStatus {
+    let flavor = detect_flavor(dir);
+    let file = monitors_file(dir);
+    let (main, line) = match flavor {
+        Flavor::Lua => (
+            dir.join("hyprland.lua"),
+            "require(\"monitors\")".to_string(),
+        ),
+        Flavor::Classic => (
+            dir.join("hyprland.conf"),
+            format!("source = {}", tilde(&file)),
+        ),
+    };
+    let included =
+        std::fs::read_to_string(&main).is_ok_and(|src| is_included(flavor, dir, &src, &file));
+    IncludeStatus {
+        flavor,
+        writable: is_writable(&main),
+        file,
+        main,
+        included,
+        line,
+    }
+}
+
+/// Añade el include a la config principal (con copia `.bak`). Crea el fichero de
+/// monitores vacío si no existe, para que cargarlo no falle.
+pub fn add_include() -> Result<(), String> {
+    add_include_in(&config_dir())
+}
+
+pub fn add_include_in(dir: &Path) -> Result<(), String> {
+    let st = include_status_in(dir);
+    if st.included {
+        return Ok(());
+    }
+    if !st.main.exists() {
+        return Err(format!("No se encuentra {}", st.main.display()));
+    }
+    if !st.writable {
+        return Err(format!(
+            "{} es de solo lectura (NixOS / Home Manager u otro gestor de configuración). \
+             Añade esta línea a tu configuración de Hyprland y reconstruye: {}",
+            st.main.display(),
+            st.line
+        ));
+    }
+    let existing = std::fs::read_to_string(&st.main)
+        .map_err(|e| format!("No se pudo leer {}: {e}", st.main.display()))?;
+    let mut bak = st.main.clone().into_os_string();
+    bak.push(".bak");
+    std::fs::write(&bak, &existing)
+        .map_err(|e| format!("No se pudo crear la copia de seguridad: {e}"))?;
+    if !st.file.exists() {
+        let header = if st.flavor == Flavor::Lua {
+            HEADER_LUA
+        } else {
+            HEADER_CONF
+        };
+        std::fs::write(&st.file, header)
+            .map_err(|e| format!("No se pudo crear {}: {e}", st.file.display()))?;
+    }
+    let comment = if st.flavor == Flavor::Lua { "--" } else { "#" };
+    let sep = if existing.ends_with('\n') || existing.is_empty() {
+        ""
+    } else {
+        "\n"
+    };
+    // Solo se añade al final (abriendo la ruta real): un enlace simbólico de dotfiles se
+    // conserva y el contenido existente no se reescribe.
+    use std::io::Write;
+    let text = format!(
+        "{sep}\n{comment} Display00: monitores guardados desde la app\n{}\n",
+        st.line
+    );
+    std::fs::OpenOptions::new()
+        .append(true)
+        .open(&st.main)
+        .and_then(|mut f| f.write_all(text.as_bytes()))
+        .map_err(|e| format!("No se pudo escribir {}: {e}", st.main.display()))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -360,5 +574,104 @@ hl.monitor({
         let out = render_file(&[mon("DP-1", "A", 0)], src, false);
         assert!(out.contains("monitor=desc:B"), "{out}");
         assert_eq!(out.matches("monitor=desc:A").count(), 1, "{out}");
+    }
+
+    fn tmpdir(name: &str) -> PathBuf {
+        let d = std::env::temp_dir().join(format!("d00-cfg-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(&d).unwrap();
+        d
+    }
+
+    #[test]
+    fn keyword_clasico() {
+        let mut m = mon("DP-1", "AOC", 0);
+        m.mirror = Some("eDP-1".into());
+        let k = classic_keyword(&m);
+        assert!(k.starts_with("desc:AOC,"), "{k}");
+        assert!(!k.ends_with('\n') && !k.starts_with("monitor="), "{k}");
+        assert_eq!(conf_rule(&m), format!("monitor={k}\n"));
+        m.disabled = true;
+        assert_eq!(classic_keyword(&m), "desc:AOC,disable");
+    }
+
+    #[test]
+    fn include_lua() {
+        let d = tmpdir("lua");
+        let main = d.join("hyprland.lua");
+        std::fs::write(
+            &main,
+            "-- require(\"monitors\")\nrequire(\"config.monitors\")\n",
+        )
+        .unwrap();
+        let st = include_status_in(&d);
+        assert_eq!(st.flavor, Flavor::Lua);
+        assert!(!st.included && st.writable, "{st:?}");
+        add_include_in(&d).unwrap();
+        assert!(include_status_in(&d).included);
+        assert!(d.join("monitors.lua").exists());
+        assert!(d.join("hyprland.lua.bak").exists());
+        let n = std::fs::read_to_string(&main).unwrap().len();
+        add_include_in(&d).unwrap(); // idempotente
+        assert_eq!(std::fs::read_to_string(&main).unwrap().len(), n);
+    }
+
+    #[test]
+    fn include_lua_en_un_nivel() {
+        let d = tmpdir("lua1");
+        std::fs::create_dir_all(d.join("config")).unwrap();
+        std::fs::write(d.join("hyprland.lua"), "require(\"config.all\")\n").unwrap();
+        std::fs::write(d.join("config/all.lua"), "require(\"monitors\")\n").unwrap();
+        assert!(include_status_in(&d).included);
+    }
+
+    #[test]
+    fn include_clasico() {
+        let d = tmpdir("conf");
+        let main = d.join("hyprland.conf");
+        std::fs::write(
+            &main,
+            "# source = ~/.config/hypr/monitors.conf\nmonitor=,preferred,auto,1",
+        )
+        .unwrap();
+        let st = include_status_in(&d);
+        assert_eq!(st.flavor, Flavor::Classic);
+        assert!(!st.included);
+        assert!(st.line.starts_with("source = ") && st.line.ends_with("monitors.conf"));
+        add_include_in(&d).unwrap();
+        assert!(include_status_in(&d).included);
+        let txt = std::fs::read_to_string(&main).unwrap();
+        assert!(txt.contains("preferred,auto,1\n"), "{txt}");
+    }
+
+    #[test]
+    fn include_respeta_enlace_simbolico() {
+        let d = tmpdir("link");
+        let real = d.join("dotfiles-hyprland.conf");
+        std::fs::write(&real, "monitor=,preferred,auto,1\n").unwrap();
+        std::os::unix::fs::symlink(&real, d.join("hyprland.conf")).unwrap();
+        add_include_in(&d).unwrap();
+        assert!(d.join("hyprland.conf").is_symlink());
+        assert!(
+            std::fs::read_to_string(&real)
+                .unwrap()
+                .contains("source = ")
+        );
+    }
+
+    #[test]
+    fn include_solo_lectura() {
+        use std::os::unix::fs::PermissionsExt;
+        let d = tmpdir("ro");
+        let main = d.join("hyprland.conf");
+        std::fs::write(&main, "").unwrap();
+        std::fs::set_permissions(&main, std::fs::Permissions::from_mode(0o444)).unwrap();
+        let st = include_status_in(&d);
+        assert!(!st.writable);
+        let err = add_include_in(&d).unwrap_err();
+        assert!(
+            err.contains("solo lectura") && err.contains(&st.line),
+            "{err}"
+        );
     }
 }

@@ -1,0 +1,316 @@
+# Instalación
+
+Todos los paquetes se publican en la página de [Releases](https://github.com/marioxdlolhola/Display00/releases/latest). Los nombres de archivo de la versión 0.2.0 son:
+
+| Archivo | Para |
+|---|---|
+| `Display00_0.2.0_amd64.deb` | Debian, Ubuntu y derivadas |
+| `Display00-0.2.0-1.x86_64.rpm` | Fedora, openSUSE |
+| `Display00_0.2.0_amd64.AppImage` | cualquier distro x86_64 |
+| `display00-0.2.0-linux-x86_64.tar.gz` | binarios + unidad systemd + `.desktop` + iconos |
+| `SHA256SUMS` | sumas de verificación de todo lo anterior |
+
+> En versiones posteriores el número cambia en el nombre del archivo. Los comandos usan `releases/latest/download/<archivo>`; sustituye `0.2.0` por la versión actual.
+
+Requisitos comunes: Hyprland (Lua 0.55+ o `hyprland.conf` clásico), `webkit2gtk-4.1` y GTK 3. Los paquetes `.deb` y `.rpm` ya los declaran como dependencias.
+
+## Índice
+
+- [Verificar la descarga](#verificar-la-descarga)
+- [Debian, Ubuntu, Kali, Pop!_OS, Mint (.deb)](#debian-ubuntu-kali-pop_os-mint-deb)
+- [Fedora y openSUSE (.rpm)](#fedora-y-opensuse-rpm)
+- [Arch, Manjaro, EndeavourOS](#arch-manjaro-endeavouros)
+- [NixOS y Nix](#nixos-y-nix)
+- [Cualquier distro: AppImage](#cualquier-distro-appimage)
+- [Cualquier distro: tar.gz](#cualquier-distro-targz)
+- [Cualquier distro: desde el código (install.sh)](#cualquier-distro-desde-el-código-installsh)
+- [Sin systemd (Void, Artix, Gentoo)](#sin-systemd-void-artix-gentoo)
+- [Después de instalar](#después-de-instalar)
+- [Actualizar](#actualizar)
+- [Desinstalar](#desinstalar)
+
+## Verificar la descarga
+
+Descarga el archivo y `SHA256SUMS` en la misma carpeta y comprueba solo el que te interesa:
+
+```sh
+wget https://github.com/marioxdlolhola/Display00/releases/latest/download/SHA256SUMS
+sha256sum --ignore-missing -c SHA256SUMS
+```
+
+Debe mostrar `OK` junto al archivo descargado.
+
+## Debian, Ubuntu, Kali, Pop!_OS, Mint (.deb)
+
+Compatible con Debian 12+ y Ubuntu 22.04+ (el paquete se compila en Ubuntu 22.04, glibc 2.35).
+
+```sh
+wget https://github.com/marioxdlolhola/Display00/releases/latest/download/Display00_0.2.0_amd64.deb
+wget https://github.com/marioxdlolhola/Display00/releases/latest/download/SHA256SUMS
+sha256sum --ignore-missing -c SHA256SUMS
+sudo apt install ./Display00_0.2.0_amd64.deb
+```
+
+`apt` resuelve `libwebkit2gtk-4.1-0` y `libgtk-3-0`. Instala `/usr/bin/display00`, `/usr/bin/display00d` y la unidad `/usr/lib/systemd/user/display00d.service` (no queda activada: la activa la app o tú, ver [Después de instalar](#después-de-instalar)).
+
+## Fedora y openSUSE (.rpm)
+
+```sh
+wget https://github.com/marioxdlolhola/Display00/releases/latest/download/Display00-0.2.0-1.x86_64.rpm
+wget https://github.com/marioxdlolhola/Display00/releases/latest/download/SHA256SUMS
+sha256sum --ignore-missing -c SHA256SUMS
+```
+
+Fedora:
+
+```sh
+sudo dnf install ./Display00-0.2.0-1.x86_64.rpm
+```
+
+openSUSE (el paquete no está firmado):
+
+```sh
+sudo zypper install --allow-unsigned-rpm ./Display00-0.2.0-1.x86_64.rpm
+```
+
+Dependencias declaradas: `webkit2gtk4.1` y `gtk3`.
+
+## Arch, Manjaro, EndeavourOS
+
+**Opción garantizada: `makepkg` desde el repositorio**
+
+```sh
+sudo pacman -S --needed base-devel git
+git clone https://github.com/marioxdlolhola/Display00
+cd Display00/packaging/arch
+makepkg -si
+```
+
+Este `PKGBUILD` descarga el tarball de la etiqueta `v0.2.0` de GitHub (necesita que esa etiqueta exista) y compila con `rust`, `nodejs` y `pnpm`. Para compilar la rama principal, usa `PKGBUILD-git`:
+
+```sh
+cp PKGBUILD-git PKGBUILD   # en una carpeta de trabajo limpia
+makepkg -si
+```
+
+**AUR** (puede que el paquete aún no esté publicado; si el comando no lo encuentra, usa `makepkg`):
+
+```sh
+yay -S display00        # versión estable
+yay -S display00-git    # última versión del repositorio
+# o con paru:
+paru -S display00
+```
+
+Dependencias en tiempo de ejecución: `webkit2gtk-4.1`, `gtk3`, `glib2`, `systemd`. Opcionales: `hyprland`, `hyprlock` (bloqueo del modo tapa).
+
+## NixOS y Nix
+
+Probar sin instalar:
+
+```sh
+nix run github:marioxdlolhola/Display00
+```
+
+> La primera compilación necesita que el hash `pnpmDeps.hash` del `flake.nix` esté relleno y que exista `flake.lock`. Si ves un error de hash (`got: sha256-...`), el mantenedor aún no lo ha publicado: abre una incidencia.
+
+### Flake con módulo NixOS
+
+```nix
+{
+  inputs.nixpkgs.url = "github:NixOS/nixpkgs/nixos-unstable";
+  inputs.display00.url = "github:marioxdlolhola/Display00";
+  inputs.display00.inputs.nixpkgs.follows = "nixpkgs";
+
+  outputs = { nixpkgs, display00, ... }: {
+    nixosConfigurations.mi-equipo = nixpkgs.lib.nixosSystem {
+      system = "x86_64-linux";
+      modules = [
+        display00.nixosModules.default
+        { programs.display00.enable = true; }
+      ];
+    };
+  };
+}
+```
+
+Instala el paquete y crea el servicio de usuario `display00d` (arranca con `graphical-session.target`). Opciones: `programs.display00.enable` y `programs.display00.package`.
+
+### Home Manager
+
+```nix
+{
+  imports = [ inputs.display00.homeManagerModules.default ];
+
+  programs.display00 = {
+    enable = true;
+    hyprlandInclude = true;   # añade el source de monitors.conf a Hyprland
+  };
+}
+```
+
+`hyprlandInclude` (por defecto `false`) añade `source = ~/.config/hypr/monitors.conf` a `wayland.windowManager.hyprland.extraConfig`, y solo se aplica si `wayland.windowManager.hyprland.enable = true`. Es necesario porque con Home Manager la configuración de Hyprland es de solo lectura y la app no puede añadir la línea sola. Si usas una configuración Lua a mano, añade tú el `require("monitors")` (ver [más abajo](#hacer-que-hyprland-cargue-el-archivo-de-monitores)).
+
+## Cualquier distro: AppImage
+
+```sh
+wget https://github.com/marioxdlolhola/Display00/releases/latest/download/Display00_0.2.0_amd64.AppImage
+chmod +x Display00_0.2.0_amd64.AppImage
+./Display00_0.2.0_amd64.AppImage
+```
+
+- Las AppImage necesitan **FUSE 2** (`libfuse2` en Debian/Ubuntu, `fuse2` en Arch, `fuse` en Fedora). Sin FUSE, ejecuta con:
+
+  ```sh
+  ./Display00_0.2.0_amd64.AppImage --appimage-extract-and-run
+  ```
+
+- La AppImage incluye `display00d`. Al activar una función que lo necesita, la app lo **copia a `~/.local/share/display00/display00d`** y crea la unidad de usuario (o el autoarranque XDG) apuntando a esa copia, para que no dependa de la ubicación del AppImage.
+- No se integra en el menú de aplicaciones por sí sola; usa una herramienta como AppImageLauncher si lo quieres.
+
+## Cualquier distro: tar.gz
+
+```sh
+wget https://github.com/marioxdlolhola/Display00/releases/latest/download/display00-0.2.0-linux-x86_64.tar.gz
+tar xzf display00-0.2.0-linux-x86_64.tar.gz
+cd display00-0.2.0-linux-x86_64
+```
+
+Contiene `display00`, `display00d`, `display00d.service`, `display00.desktop`, `icons/`, `install.sh`, `LICENSE` y `README.md`. Instalación manual en `~/.local`:
+
+```sh
+install -Dm755 display00  ~/.local/bin/display00
+install -Dm755 display00d ~/.local/bin/display00d
+install -Dm644 display00.desktop ~/.local/share/applications/display00.desktop
+install -Dm644 icons/display00.svg ~/.local/share/icons/hicolor/scalable/apps/display00.svg
+mkdir -p ~/.config/systemd/user
+sed "s|^ExecStart=.*|ExecStart=$HOME/.local/bin/display00d|" display00d.service > ~/.config/systemd/user/display00d.service
+systemctl --user daemon-reload
+```
+
+Asegúrate de que `~/.local/bin` está en tu `PATH`.
+
+> Los binarios del tar.gz se enlazan contra `webkit2gtk-4.1`: instálalo antes con tu gestor de paquetes. El `install.sh` incluido en el tar.gz es el mismo script que compila desde el código fuente (ver siguiente sección); para instalar los binarios ya compilados usa los comandos de arriba.
+
+## Cualquier distro: desde el código (install.sh)
+
+Compila e instala desde un clon del repositorio. Detecta tu gestor de paquetes (apt, dnf, zypper, pacman, xbps, emerge), instala las dependencias de compilación (pide confirmación), comprueba Rust ≥ 1.88 y Node ≥ 20 (instala `rustup` y activa `pnpm` si hace falta) y compila.
+
+```sh
+git clone https://github.com/marioxdlolhola/Display00
+cd Display00
+./scripts/install.sh
+```
+
+| Opción | Efecto |
+|---|---|
+| *(ninguna)* | instala en `~/.local` (binarios en `~/.local/bin`, unidad en `~/.config/systemd/user`) |
+| `--system` | instala en `/usr/local` usando `sudo` (unidad en `/etc/systemd/user`) |
+| `-y`, `--yes` | no pregunta (instala dependencias y rustup sin confirmar) |
+| `--no-deps` | no intenta instalar dependencias del sistema |
+| `--uninstall` | desinstala (con el mismo `--system` que se usó al instalar) |
+| `-h`, `--help` | ayuda |
+
+En NixOS el script se niega y remite al flake.
+
+## Sin systemd (Void, Artix, Gentoo)
+
+`display00d` funciona con cualquier init. Qué hace la app según el entorno:
+
+| Entorno | Qué hace al activar una función |
+|---|---|
+| Unidad aportada por paquete/NixOS | solo `systemctl --user enable --now display00d` |
+| systemd de usuario, sin unidad | copia el binario si hace falta, escribe `~/.config/systemd/user/display00d.service` y la activa |
+| **Sin systemd de usuario** | escribe `~/.config/autostart/display00d.desktop` (autoarranque XDG), arranca el daemon al momento y guarda el pid en `$XDG_RUNTIME_DIR/display00d.pid` |
+
+**Limitación:** Hyprland **no ejecuta el autoarranque XDG por sí mismo**, así que en estos sistemas el daemon se arranca al activar la función, pero tras reiniciar sesión hace falta lanzarlo desde la configuración de Hyprland. Tienes dos opciones:
+
+- **Configuración clásica** (`hyprland.conf`):
+
+  ```ini
+  exec-once = display00d
+  ```
+
+- **Configuración Lua** (0.55+): no existe `hl.exec_once`; se usa el evento de inicio y `hl.exec_cmd`:
+
+  ```lua
+  hl.on("hyprland.start", function()
+    hl.exec_cmd("display00d")
+  end)
+  ```
+
+- **Alternativa con cualquier configuración**: ejecutar los autoarranques XDG con [`dex`](https://github.com/jceb/dex), por ejemplo con `dex -a` (clásica: `exec-once = dex -a`; Lua: `hl.exec_cmd("dex -a")` dentro de `hyprland.start`).
+
+Sin systemd, el bloqueo de la tapa en logind necesita `elogind-inhibit` (o `systemd-inhibit`); si no existe, el daemon avisa en su log y la tapa seguirá gestionándola el sistema.
+
+## Después de instalar
+
+### Hacer que Hyprland cargue el archivo de monitores
+
+Display00 guarda tu disposición en `~/.config/hypr/monitors.lua` (config Lua, si existe `hyprland.lua`) o `~/.config/hypr/monitors.conf` (clásica). Hyprland **debe cargarlo** o los cambios se perderán al reiniciar.
+
+- **Automático:** al abrir la app aparece un aviso con el botón **Añadirlo automáticamente**. Hace una copia `.bak` de tu configuración principal y añade la línea.
+- **Manual, Lua** (`~/.config/hypr/hyprland.lua`):
+
+  ```lua
+  require("monitors")
+  ```
+
+- **Manual, clásica** (`~/.config/hypr/hyprland.conf`):
+
+  ```ini
+  source = ~/.config/hypr/monitors.conf
+  ```
+
+- **Home Manager:** `programs.display00.hyprlandInclude = true;` o bien
+
+  ```nix
+  wayland.windowManager.hyprland.extraConfig = ''
+    source = ~/.config/hypr/monitors.conf
+  '';
+  ```
+
+Si tu configuración ya tiene reglas `monitor=` o `hl.monitor`, colócala **antes** de la línea de Display00, o elimínalas, para que no se pisen.
+
+### Activar el servicio
+
+La app activa `display00d` sola al encender el **modo tapa** o la **autoconfiguración** (Ajustes; viene activada por defecto). Para hacerlo a mano:
+
+```sh
+systemctl --user enable --now display00d
+systemctl --user status display00d
+journalctl --user -u display00d -f
+```
+
+Si instalaste con el flake de NixOS o Home Manager, el servicio ya viene definido.
+
+## Actualizar
+
+| Método | Cómo |
+|---|---|
+| `.deb` / `.rpm` | descarga la nueva versión e instálala igual (`sudo apt install ./nuevo.deb`, `sudo dnf install ./nuevo.rpm`) |
+| AUR / makepkg | `yay -Syu` o repite `git pull && makepkg -si` en `packaging/arch` |
+| Nix | `nix flake update display00` y reconstruye |
+| AppImage | descarga el nuevo archivo; la app reemplaza la copia de `~/.local/share/display00/display00d` si cambió |
+| `install.sh` | `git pull && ./scripts/install.sh` |
+
+Tras actualizar, reinicia el servicio: `systemctl --user restart display00d`.
+
+## Desinstalar
+
+Tus ajustes y la memoria de monitores (`~/.config/display00/`, `~/.local/state/display00/`) no se borran automáticamente; elimínalos si lo deseas. Antes, desactiva el servicio:
+
+```sh
+systemctl --user disable --now display00d
+```
+
+| Método | Comando |
+|---|---|
+| `.deb` | `sudo apt remove display00` |
+| `.rpm` | `sudo dnf remove display00` / `sudo zypper remove display00` |
+| Arch | `sudo pacman -R display00` (o `display00-git`) |
+| Nix / Home Manager | quita `programs.display00.enable` y reconstruye |
+| AppImage | borra el archivo, `~/.local/share/display00/` y `~/.config/systemd/user/display00d.service` (o `~/.config/autostart/display00d.desktop`) |
+| `install.sh` | `./scripts/install.sh --uninstall` (añade `--system` si instalaste así) |
+
+Para el modo sin systemd, elimina también `~/.config/autostart/display00d.desktop` y la línea `exec-once` / `hl.exec_cmd` que añadiste. La línea `source`/`require("monitors")` de tu configuración de Hyprland puedes dejarla o quitarla; el archivo `monitors.lua`/`monitors.conf` también es tuyo.

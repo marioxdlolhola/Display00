@@ -1,0 +1,176 @@
+#!/usr/bin/env bash
+# Display00 source installer.
+#   ./scripts/install.sh [--system] [--yes] [--no-deps] [--uninstall]
+# Default prefix: ~/.local ; --system: /usr/local (uses sudo).
+# Inside the release tarball (prebuilt display00/display00d next to this script) nothing
+# is built: the binaries are just installed.
+set -euo pipefail
+
+YES=0 SYSTEM=0 UNINSTALL=0 DEPS=1
+for a in "$@"; do
+  case "$a" in
+    -y|--yes) YES=1 ;;
+    --system) SYSTEM=1 ;;
+    --uninstall) UNINSTALL=1 ;;
+    --no-deps) DEPS=0 ;;
+    -h|--help) sed -n '2,4p' "$0"; exit 0 ;;
+    *) echo "Unknown option: $a" >&2; exit 2 ;;
+  esac
+done
+
+HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+PREBUILT=0
+if [[ -x $HERE/display00 && -x $HERE/display00d ]]; then
+  PREBUILT=1
+  ROOT="$HERE"
+  BIN_DIR="$HERE"
+  UNIT_SRC="$HERE/display00d.service"
+  DESKTOP_SRC="$HERE/display00.desktop"
+  SVG_SRC="$HERE/icons/display00.svg"
+  ICON_DIR="$HERE/icons"
+else
+  ROOT="$(cd "$HERE/.." && pwd)"
+  BIN_DIR="$ROOT/target/release"
+  UNIT_SRC="$ROOT/packaging/systemd/display00d.service"
+  DESKTOP_SRC="$ROOT/packaging/display00.desktop"
+  SVG_SRC="$ROOT/assets/logo.svg"
+  ICON_DIR="$ROOT/src-tauri/icons"
+fi
+if ((SYSTEM)); then PREFIX=/usr/local; SUDO=sudo; else PREFIX="$HOME/.local"; SUDO=; fi
+[[ $(id -u) -eq 0 ]] && SUDO=
+if ((SYSTEM)); then UNITDIR=/etc/systemd/user; else UNITDIR="${XDG_CONFIG_HOME:-$HOME/.config}/systemd/user"; fi
+
+say() { printf '\033[1m==> %s\033[0m\n' "$*"; }
+have() { command -v "$1" >/dev/null 2>&1; }
+confirm() {
+  ((YES)) && return 0
+  local r; read -r -p "$1 [y/N] " r || return 1
+  [[ $r =~ ^[Yy] ]]
+}
+as_root() { if ((EUID == 0)); then "$@"; else sudo "$@"; fi; }
+
+ICON_SIZES=(32 64 128)
+
+uninstall() {
+  say "Removing Display00 from $PREFIX"
+  if have systemctl; then systemctl --user disable --now display00d.service 2>/dev/null || true; fi
+  $SUDO rm -f "$PREFIX/bin/display00" "$PREFIX/bin/display00d" \
+    "$PREFIX/share/applications/display00.desktop" \
+    "$PREFIX/share/icons/hicolor/scalable/apps/display00.svg" \
+    "$UNITDIR/display00d.service"
+  for s in "${ICON_SIZES[@]}" 512; do
+    $SUDO rm -f "$PREFIX/share/icons/hicolor/${s}x${s}/apps/display00.png"
+  done
+  $SUDO rm -rf "$PREFIX/share/display00"
+  have systemctl && systemctl --user daemon-reload 2>/dev/null || true
+  say "Done."
+}
+
+if ((UNINSTALL)); then uninstall; exit 0; fi
+
+install_deps() {
+  local pm="" pkgs=""
+  if have apt-get; then
+    pm="apt-get install -y"
+    pkgs="build-essential curl wget file pkg-config libwebkit2gtk-4.1-dev libgtk-3-dev libssl-dev libayatana-appindicator3-dev librsvg2-dev libxdo-dev git"
+  elif have dnf; then
+    pm="dnf install -y"
+    pkgs="gcc gcc-c++ make curl wget file pkgconf-pkg-config webkit2gtk4.1-devel gtk3-devel openssl-devel librsvg2-devel libxdo-devel git"
+  elif have zypper; then
+    pm="zypper install -y"
+    pkgs="gcc gcc-c++ make curl wget file pkg-config webkit2gtk3-devel gtk3-devel libopenssl-devel librsvg-devel xdotool-devel git"
+  elif have pacman; then
+    pm="pacman -S --needed --noconfirm"
+    pkgs="base-devel curl wget file pkgconf webkit2gtk-4.1 gtk3 openssl librsvg xdotool git"
+  elif have xbps-install; then
+    pm="xbps-install -Sy"
+    pkgs="base-devel curl wget file pkg-config webkit2gtk-devel gtk+3-devel openssl-devel librsvg-devel xdotool-devel git"
+  elif have emerge; then
+    pm="emerge --noreplace"
+    pkgs="net-libs/webkit-gtk:4.1 x11-libs/gtk+:3 dev-libs/openssl gnome-base/librsvg x11-misc/xdotool dev-vcs/git"
+  elif have nix-shell || have nix; then
+    say "Nix detected: use 'nix run .#default' / 'nix develop' (see flake.nix) instead of this script."
+    exit 1
+  else
+    say "Unknown distro: install Rust>=1.88, Node>=20, pnpm, webkit2gtk-4.1 and gtk3 dev packages manually."
+    return 0
+  fi
+  say "Build dependencies: $pkgs"
+  if confirm "Install them with sudo $pm ?"; then
+    # shellcheck disable=SC2086
+    as_root $pm $pkgs
+  else
+    say "Skipping system dependencies."
+  fi
+}
+
+ver_ge() { [[ $(printf '%s\n%s\n' "$2" "$1" | sort -V | head -n1) == "$2" ]]; }
+
+ensure_rust() {
+  local v=""
+  if have rustc; then v=$(rustc --version | awk '{print $2}'); fi
+  if [[ -n $v ]] && ver_ge "$v" 1.88.0; then return 0; fi
+  say "Rust >= 1.88 required (found: ${v:-none})."
+  if have rustup; then
+    rustup update stable
+  elif confirm "Install rustup (https://rustup.rs) to ~/.cargo ?"; then
+    curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal
+  else
+    echo "Rust is required." >&2; exit 1
+  fi
+  # shellcheck disable=SC1091
+  [[ -f "$HOME/.cargo/env" ]] && . "$HOME/.cargo/env"
+}
+
+ensure_node() {
+  local major=0
+  if have node; then major=$(node -p 'process.versions.node.split(".")[0]'); fi
+  if ((major < 20)); then
+    echo "Node.js >= 20 is required (found: ${major:-none}). Install it from your distro, nvm or https://nodejs.org" >&2
+    exit 1
+  fi
+  if ! have pnpm; then
+    say "Enabling pnpm via corepack"
+    if have corepack; then
+      corepack enable --install-directory "$HOME/.local/bin" 2>/dev/null || $SUDO corepack enable
+      corepack prepare pnpm@latest --activate
+    else
+      npm install -g pnpm
+    fi
+  fi
+  have pnpm || { echo "pnpm could not be installed." >&2; exit 1; }
+}
+
+if ((!PREBUILT)); then
+  ((DEPS)) && install_deps
+  export PATH="$HOME/.cargo/bin:$HOME/.local/bin:$PATH"
+  ensure_rust
+  ensure_node
+
+  cd "$ROOT"
+  say "Building (release)"
+  pnpm install --frozen-lockfile
+  pnpm tauri build --no-bundle
+  cargo build --release -p display00d
+fi
+
+say "Installing to $PREFIX"
+$SUDO install -Dm755 "$BIN_DIR/display00" "$PREFIX/bin/display00"
+$SUDO install -Dm755 "$BIN_DIR/display00d" "$PREFIX/bin/display00d"
+$SUDO install -Dm644 "$DESKTOP_SRC" "$PREFIX/share/applications/display00.desktop"
+$SUDO install -Dm644 "$SVG_SRC" "$PREFIX/share/icons/hicolor/scalable/apps/display00.svg"
+for s in "${ICON_SIZES[@]}"; do
+  $SUDO install -Dm644 "$ICON_DIR/${s}x${s}.png" "$PREFIX/share/icons/hicolor/${s}x${s}/apps/display00.png"
+done
+$SUDO install -Dm644 "$ICON_DIR/icon.png" "$PREFIX/share/icons/hicolor/512x512/apps/display00.png"
+$SUDO install -Dm644 "$UNIT_SRC" "$PREFIX/share/display00/display00d.service"
+# Unit with the right ExecStart for this prefix; the app only enables/disables it.
+$SUDO mkdir -p "$UNITDIR"
+sed "s|^ExecStart=.*|ExecStart=$PREFIX/bin/display00d|" "$UNIT_SRC" \
+  | $SUDO tee "$UNITDIR/display00d.service" >/dev/null
+
+have gtk-update-icon-cache && $SUDO gtk-update-icon-cache -qtf "$PREFIX/share/icons/hicolor" 2>/dev/null || true
+have update-desktop-database && $SUDO update-desktop-database -q "$PREFIX/share/applications" 2>/dev/null || true
+have systemctl && systemctl --user daemon-reload 2>/dev/null || true
+
+say "Installed. Launch 'display00' (make sure $PREFIX/bin is in PATH)."

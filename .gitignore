@@ -25,3 +25,12 @@ dist-ssr
 
 # Cargo workspace
 /target/
+
+# Packaging outputs
+/packaging/arch/src/
+/packaging/arch/pkg/
+/packaging/arch/*.pkg.tar.*
+/packaging/arch/*.tar.gz
+/result
+/result-*
+/release-out/

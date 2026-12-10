@@ -1,0 +1,100 @@
+# Solución de problemas
+
+## Los cambios se pierden al reiniciar Hyprland
+
+Hyprland no está cargando el archivo de monitores de Display00. La app lo avisa con un banner; pulsa **Añadirlo automáticamente**, o añade tú la línea:
+
+- Lua (`~/.config/hypr/hyprland.lua`): `require("monitors")`
+- Clásica (`~/.config/hypr/hyprland.conf`): `source = ~/.config/hypr/monitors.conf`
+
+Con Home Manager/Nix la configuración es de solo lectura: usa `programs.display00.hyprlandInclude = true;`. Detalles en [INSTALL.md](INSTALL.md#hacer-que-hyprland-cargue-el-archivo-de-monitores).
+
+Si ya está la línea y aun así no se respeta, comprueba que no hay reglas `monitor=`/`hl.monitor` posteriores que la sobrescriban.
+
+## Los colores o el contraste cambian por HDMI
+
+Por HDMI, los modos que coinciden con un formato de **televisión** (CTA-861: 1080p, 1440p ultrawide, 4K, 720p... a 24/25/30/50/60/100/120/144/200/240 Hz exactos y sus variantes NTSC) se emiten con **rango de color limitado** (16-235). Muchos monitores lo interpretan como rango completo y el negro sale gris y lavado. Los modos de **PC** (p. ej. 1920x1080 a 119,98 Hz) se emiten con rango completo.
+
+Display00 aplica por HDMI siempre el modo de PC equivalente (±0,6 Hz) si el monitor lo ofrece; si no, genera un modeline CVT con borrado reducido (que no es formato de televisión). Si aun así los colores se ven mal:
+
+- Pulsa la **vista previa** y comprueba qué modo se está aplicando.
+- Prueba otra frecuencia en la lista.
+- Si tu monitor tiene ajuste de "rango RGB" o "nivel de negro", ponlo en automático/completo.
+- Prueba DisplayPort (no sufre este problema).
+
+## El portátil se suspende al cerrar la tapa
+
+El modo tapa funciona porque `display00d` mantiene un **inhibidor de logind** (`handle-lid-switch`) mientras está activo. Comprueba:
+
+```sh
+systemctl --user status display00d          # debe estar active (running)
+systemd-inhibit --list                       # debe aparecer "Display00 ... handle-lid-switch ... block"
+journalctl --user -u display00d -f           # mensajes en vivo
+```
+
+Causas habituales:
+
+- El servicio no está activo (ver [más abajo](#el-servicio-no-arranca-sin-systemd)). Actívalo: `systemctl --user enable --now display00d`.
+- **Modo tapa desactivado** en la app (tarjeta "Tapa del portátil").
+- No hay `systemd-inhibit` ni `elogind-inhibit` (el log dice "aviso: no hay systemd-inhibit..."). Instálalo o configura `HandleLidSwitch=ignore` en `/etc/systemd/logind.conf`.
+- Tu configuración de Hyprland tiene binds `switch:on/off:Lid Switch` que interfieren; desactívalos (la app avisa).
+- Otro gestor de energía (p. ej. `hypridle`, TLP) actúa sobre la tapa.
+
+## No aparece el bloqueo de pantalla al cerrar la tapa
+
+- Comprueba que **Bloquear la sesión** está activado en la tarjeta de la tapa.
+- El comando por defecto es `loginctl lock-session`, que solo funciona si algo escucha la señal de bloqueo (típicamente `hypridle` con `lock_cmd = pidof hyprlock || hyprlock`). Si no lo tienes, escribe `hyprlock` en **Comando de bloqueo**. Si el comando falla y `hyprlock` está instalado, Display00 lo usa como alternativa.
+- El bloqueo solo se lanza si no hay ya un bloqueador en marcha, y cuando las salidas llevan 1,5 s estables.
+- Prueba el comando a mano en una terminal.
+
+## Ventana en blanco o errores gráficos (NVIDIA / WebKit)
+
+Display00 ya establece `WEBKIT_DISABLE_DMABUF_RENDERER=1`. Si la ventana sigue en blanco, desactiva también el modo de composición:
+
+```sh
+WEBKIT_DISABLE_COMPOSITING_MODE=1 display00
+```
+
+Para hacerlo permanente, copia `/usr/share/applications/display00.desktop` a `~/.local/share/applications/` y cambia la línea `Exec=` por `Exec=env WEBKIT_DISABLE_COMPOSITING_MODE=1 display00`.
+
+## El AppImage no arranca
+
+- Error de FUSE (`dlopen(): error loading libfuse.so.2`): instala FUSE 2 (`libfuse2` en Debian/Ubuntu, `fuse2` en Arch, `fuse` en Fedora), o ejecuta:
+
+  ```sh
+  ./Display00_0.2.0_amd64.AppImage --appimage-extract-and-run
+  ```
+
+- Comprueba el permiso de ejecución: `chmod +x Display00_*.AppImage`.
+- Falta `webkit2gtk-4.1`/GTK 3 u otra librería del sistema: lanza desde terminal para ver el error.
+
+## El servicio no arranca (sin systemd)
+
+Sin systemd de usuario, la app usa autoarranque XDG (`~/.config/autostart/display00d.desktop`) y arranca el daemon al activar una función. Hyprland **no ejecuta** ese autoarranque, así que tras reiniciar la sesión hay que lanzarlo desde la configuración de Hyprland (`exec-once = display00d`, o en Lua `hl.on("hyprland.start", function() hl.exec_cmd("display00d") end)`, o `dex -a`). Ver [INSTALL.md](INSTALL.md#sin-systemd-void-artix-gentoo).
+
+Comprobar si está corriendo:
+
+```sh
+cat $XDG_RUNTIME_DIR/display00d.pid && pgrep -a display00d
+```
+
+Con systemd, si `systemctl --user status display00d` falla con "unit not found", instala con un paquete o activa una función en la app (crea la unidad). Si da "No se encuentra display00d", comprueba que el binario está en `/usr/bin`, `/usr/local/bin`, junto a `display00` o en el `PATH` (o define `DISPLAY00D=/ruta/display00d`).
+
+El daemon espera a Hyprland si todavía no está en marcha y se reconecta si Hyprland se reinicia.
+
+## Un monitor se configura mal al conectarlo
+
+Display00 recuerda lo último que **confirmaste** para ese monitor. Para empezar de cero, en **Ajustes → Monitores recordados** pulsa **Olvidar**. También puedes desactivar la autoconfiguración en Ajustes → Automatización. Los datos están en `~/.config/display00/monitors.json`.
+
+## Reportar errores
+
+Abre una incidencia en <https://github.com/marioxdlolhola/Display00/issues> con:
+
+- Versión de Display00 y método de instalación (deb, rpm, AUR, Nix, AppImage...).
+- Distribución, `hyprctl version` y si usas configuración Lua o clásica.
+- Modelo de portátil/monitores y tipo de conexión (HDMI, DP, eDP).
+- Log del daemon: `journalctl --user -u display00d -b --no-pager | tail -n 200`
+- Salida de `systemctl --user status display00d` y `systemd-inhibit --list`.
+- Salida de `hyprctl monitors all -j` (puede contener números de serie de tus monitores; edítalos si te preocupa).
+- Contenido de `~/.config/display00/settings.json` y de `~/.config/hypr/monitors.lua` / `monitors.conf`.
+- Si es un fallo de la interfaz, la salida de ejecutar `display00` desde una terminal.

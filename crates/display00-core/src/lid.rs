@@ -22,3 +22,8 @@ pub fn state() -> Option<Lid> {
     }
     None
 }
+
+/// ¿Expone este equipo el estado de la tapa? (Falso en sobremesas y en equipos sin ACPI.)
+pub fn available() -> bool {
+    state().is_some()
+}

@@ -1,0 +1,96 @@
+# Desarrollo
+
+## Arquitectura
+
+Monorepo con workspace de Cargo y un frontend en pnpm.
+
+```
+src/                      Frontend React + TypeScript (Vite)
+  components/             LayoutCanvas, MonitorPanel, LidCard, SettingsDialog, IncludeBanner...
+  lib/                    api.ts (llamadas Tauri), layout.ts, snap.ts (+ tests), theme.ts
+src-tauri/                App Tauri 2 (binario `display00`): lib.rs (comandos), watch.rs (eventos)
+crates/display00-core/    Lógica compartida (sin UI)
+  ipc.rs                  Sockets de Hyprland, detección Lua/clásico, hyprctl
+  monitor.rs              Modelo de monitor
+  config.rs               Generación/lectura de monitors.lua|conf, include, .bak
+  modes.rs                Modos "de PC" en HDMI (rango de color)
+  profiles.rs             Memoria por monitor (EDID) y por combinación
+  settings.rs             settings.json
+  lid.rs                  Estado de la tapa (ACPI)
+  clamshell.rs            Máquina de estados del modo tapa (con tests)
+  service.rs              Instalación/control del servicio display00d
+crates/display00d/        Daemon (autoconfiguración + modo tapa + inhibidor de logind)
+packaging/                unidad systemd, .desktop, PKGBUILD (arch)
+scripts/install.sh        Instalador desde código
+flake.nix                 Paquete Nix, módulos NixOS y Home Manager
+.github/workflows/        ci.yml y release.yml
+```
+
+### Comunicación con Hyprland
+
+- **Lecturas**: directamente por el socket de control `.socket.sock` (p. ej. `j/monitors all`), sin lanzar procesos. Los eventos llegan por `.socket2.sock`. La instancia se descubre en las carpetas de socket de `$XDG_RUNTIME_DIR/hypr/<firma>`.
+- **Acciones** (poco frecuentes): por `hyprctl`.
+- **Lua vs clásico**: `ipc::detect_flavor` devuelve Lua si existe `~/.config/hypr/hyprland.lua` (respeta `XDG_CONFIG_HOME`). En Lua las acciones van con `hyprctl eval '<lua>'` (`hl.monitor{...}`) y el archivo es `monitors.lua`; en clásico, `hyprctl keyword monitor ...` / `dispatch` y `monitors.conf`. Cada acción (`MonitorCmd`) lleva las dos variantes.
+
+### Datos en disco
+
+| Archivo | Contenido |
+|---|---|
+| `~/.config/display00/settings.json` | `lidMode`, `autoConfigure`, `lockOnLidClose`, `lockCommand` (el daemon lo relee al cambiar mtime/tamaño) |
+| `~/.config/display00/monitors.json` | configuración por monitor (EDID) y perfiles por combinación |
+| `~/.local/state/display00/clamshell.json` | estado del modo tapa (pantalla interna guardada, qué desactivamos nosotros, espejos pendientes) |
+| `$XDG_RUNTIME_DIR/display00d.pid` | pid del daemon en modo sin systemd |
+
+Todas las escrituras se hacen con fichero temporal + `rename`. Se respetan `XDG_CONFIG_HOME` y `XDG_STATE_HOME`.
+
+### Servicio
+
+`service.rs` distingue tres casos: unidad **aportada por paquete/Nix** (solo `enable --now`), **systemd propio** (copia del binario a `~/.local/share/display00/` si no está en una ruta estable y escribe la unidad de usuario) y **sin systemd** (autoarranque XDG + arranque desacoplado). El daemon localiza su binario con `$DISPLAY00D`, junto al ejecutable, `/usr/bin`, `/usr/lib/display00`, `/usr/local/bin` o `$PATH`.
+
+## Entorno de desarrollo
+
+Requisitos: Rust ≥ 1.88, Node ≥ 20, pnpm 10 y las dependencias de Tauri (`webkit2gtk-4.1`, `gtk3`...). Con Nix: `nix develop`.
+
+```sh
+git clone https://github.com/marioxdlolhola/Display00 && cd Display00
+pnpm install
+pnpm tauri dev        # compila display00d y arranca Vite + la app
+```
+
+Compilar sin empaquetar:
+
+```sh
+pnpm tauri build --no-bundle   # target/release/display00 (+ display00d compilado por beforeBuildCommand)
+cargo build --release -p display00d
+```
+
+Para probar el daemon desde el árbol de compilación, la app lo busca junto a su propio ejecutable; también puedes fijar `DISPLAY00D=/ruta/display00d`.
+
+## Tests y calidad
+
+Lo que ejecuta el CI (`ci.yml`, en push a `main` y PRs):
+
+```sh
+pnpm build                                   # tsc + vite
+pnpm test:ui                                 # tests del frontend (snap)
+cargo fmt --all --check
+cargo clippy --workspace --all-targets -- -D warnings
+cargo test --workspace
+```
+
+## Empaquetado y release
+
+Los paquetes los genera Tauri (`bundle.targets`: deb, rpm, appimage) con `pnpm tauri build`; la configuración (dependencias, ficheros extra: `display00d` y la unidad systemd) está en `src-tauri/tauri.conf.json`.
+
+### Proceso de release
+
+1. Sube la versión en todos estos sitios: `src-tauri/tauri.conf.json` (`version`), `package.json`, `Cargo.toml` (`[workspace.package] version`; `src-tauri/Cargo.toml` también tiene versión propia) y `version` en `flake.nix`. Actualiza también `pkgver` en `packaging/arch/PKGBUILD`.
+2. Commit y etiqueta:
+
+   ```sh
+   git tag vX.Y.Z && git push origin main vX.Y.Z
+   ```
+
+3. `release.yml` (al empujar una etiqueta `v*`, en `ubuntu-22.04`) construye y publica en GitHub Releases: `Display00_X.Y.Z_amd64.deb`, `Display00-X.Y.Z-1.x86_64.rpm`, `Display00_X.Y.Z_amd64.AppImage`, `display00-X.Y.Z-linux-x86_64.tar.gz` y `SHA256SUMS`, con notas generadas automáticamente.
+4. **Nix**: la primera vez, `pnpmDeps.hash` en `flake.nix` es `lib.fakeHash`. Ejecuta `nix build`, copia el hash `got: sha256-...` al flake y haz commit; genera también `flake.lock` con `nix flake lock`.
+5. **AUR**: en `packaging/arch`, ejecuta `updpkgsums` para sustituir `SKIP` por el sha256 del tarball de la etiqueta, prueba con `makepkg -si`, y publica `PKGBUILD` (`display00`) y, renombrado a `PKGBUILD`, `PKGBUILD-git` (`display00-git`) con `.SRCINFO` (`makepkg --printsrcinfo > .SRCINFO`).

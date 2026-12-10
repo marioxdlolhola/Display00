@@ -27,7 +27,7 @@ use std::time::{Duration, Instant};
 use serde::{Deserialize, Serialize};
 
 use crate::config;
-use crate::ipc::Hyprland;
+use crate::ipc::{Hyprland, MonitorCmd};
 use crate::lid::{self, Lid};
 use crate::monitor::Monitor;
 use crate::settings::Settings;
@@ -63,6 +63,21 @@ impl SavedOutput {
             scale: 1.0,
             transform: 0,
             vrr: false,
+        }
+    }
+
+    fn cmd(&self) -> MonitorCmd {
+        MonitorCmd {
+            lua: self.to_lua(),
+            classic: format!(
+                "{},{},{},{},transform,{},vrr,{}",
+                self.output,
+                self.mode,
+                self.position,
+                self.scale,
+                self.transform,
+                u8::from(self.vrr)
+            ),
         }
     }
 
@@ -165,11 +180,7 @@ impl Clamshell {
     }
 
     fn dpms(&self, m: &Monitor, on: bool) -> Result<(), String> {
-        self.hypr.eval(&format!(
-            "hl.dispatch(hl.dsp.dpms({{ action = {:?}, monitor = hl.get_monitor({:?}) }}))",
-            if on { "enable" } else { "disable" },
-            m.name
-        ))
+        self.hypr.dpms(&m.name, on)
     }
 
     fn enable_internal(&mut self, m: &Monitor) -> Result<(), String> {
@@ -182,7 +193,7 @@ impl Clamshell {
             "activando {} ({} en {})",
             m.name, cfg.mode, cfg.position
         ));
-        self.hypr.eval(&cfg.to_lua())?;
+        self.hypr.apply_monitor_cmds(&[cfg.cmd()])?;
         self.state.disabled_by_us = false;
         // Hyprland necesita un instante para recrear la salida antes de aceptar DPMS.
         sleep(Duration::from_millis(500));
@@ -210,10 +221,13 @@ impl Clamshell {
             "desactivando {} (tapa cerrada con monitor externo)",
             m.name
         ));
-        self.hypr.eval(&format!(
-            "hl.monitor({{ output = {:?}, disabled = true }})",
-            m.output_id()
-        ))?;
+        self.hypr.apply_monitor_cmds(&[MonitorCmd {
+            lua: format!(
+                "hl.monitor({{ output = {:?}, disabled = true }})",
+                m.output_id()
+            ),
+            classic: format!("{},disable", m.output_id()),
+        }])?;
         self.state.disabled_by_us = true;
         self.state.dpms_off_by_us = false;
         Ok(())
@@ -523,6 +537,16 @@ fn process_running(name: &str) -> bool {
     })
 }
 
+/// Línea a ejecutar para bloquear: el comando del usuario y, si falla (sin manejador de
+/// bloqueo, `loginctl` ausente...) y `hyprlock` existe, `hyprlock` como alternativa.
+fn lock_command_line(command: &str, program: &str, has_hyprlock: impl Fn() -> bool) -> String {
+    if program != "hyprlock" && has_hyprlock() {
+        format!("{command} || exec hyprlock")
+    } else {
+        command.to_string()
+    }
+}
+
 /// Bloquea la sesión según los ajustes. `setsid -f` desacopla el bloqueador para que
 /// el daemon no espere por él ni lo arrastre si se reinicia.
 fn lock_session() {
@@ -540,9 +564,12 @@ fn lock_session() {
         log("ya hay un bloqueo en marcha: no se lanza otro");
         return;
     }
-    log(&format!("bloqueando sesión: {}", settings.lock_command));
+    let command = lock_command_line(&settings.lock_command, program, || {
+        crate::service::which("hyprlock").is_some()
+    });
+    log(&format!("bloqueando sesión: {command}"));
     let spawned = std::process::Command::new("setsid")
-        .args(["-f", "sh", "-c", &settings.lock_command])
+        .args(["-f", "sh", "-c", &command])
         .stdin(std::process::Stdio::null())
         .stdout(std::process::Stdio::null())
         .stderr(std::process::Stdio::null())
@@ -614,6 +641,22 @@ mod tests {
             disabled_by_us: false,
             dpms_off_by_us: false,
         }
+    }
+
+    #[test]
+    fn bloqueo_con_alternativa() {
+        assert_eq!(
+            lock_command_line("loginctl lock-session", "loginctl", || true),
+            "loginctl lock-session || exec hyprlock"
+        );
+        assert_eq!(
+            lock_command_line("loginctl lock-session", "loginctl", || false),
+            "loginctl lock-session"
+        );
+        assert_eq!(
+            lock_command_line("hyprlock", "hyprlock", || true),
+            "hyprlock"
+        );
     }
 
     #[test]
