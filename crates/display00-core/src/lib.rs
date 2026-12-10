@@ -5,6 +5,7 @@ pub mod config;
 pub mod ipc;
 pub mod lid;
 pub mod monitor;
+pub mod profiles;
 pub mod service;
 pub mod settings;
 

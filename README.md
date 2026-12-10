@@ -4,6 +4,8 @@ Gestor de pantallas para **Hyprland**, ligero y 100 % local. Backend en **Rust**
 
 ## Funciones actuales
 
+- **Memoria de monitores**: cada monitor (identificado por su EDID: fabricante, modelo y nº de serie) recuerda su resolución, refresco, escala, rotación y VRR; cada combinación de monitores recuerda su disposición. Al conectar un monitor nuevo se configura a su **máxima resolución y máxima tasa de refresco** y se coloca a la derecha.
+
 - Lee los monitores con `hyprctl monitors all -j`.
 - Lienzo con los monitores a escala, arrastrables y con ajuste a los bordes.
 - Panel para modo, posición, escala, rotación, VRR y activar o desactivar cada monitor.
@@ -33,15 +35,28 @@ pnpm tauri build --no-bundle
 # daemon: target/release/display00d (lo compila el propio build)
 ```
 
-## Modo tapa (`display00d`)
+## Servicio `display00d`
 
-Daemon mínimo (~0,5 MB, ~2 MB de RAM, sin interfaz) que se instala como servicio de usuario al activar la opción en la app:
+Daemon mínimo (~0,5 MB, ~2 MB de RAM, sin interfaz) que se instala como servicio de usuario cuando hay alguna función activa (Ajustes → autoconfiguración, o el modo tapa en la pantalla interna):
 
 - Binario: `~/.local/share/display00/display00d`
 - Servicio: `~/.config/systemd/user/display00d.service`
 - Estado: `~/.local/state/display00/clamshell.json`
-- Ajustes: `~/.config/display00/settings.json` (bloqueo de sesión y comando de bloqueo)
+- Ajustes: `~/.config/display00/settings.json`
+- Monitores y disposiciones recordadas: `~/.config/display00/monitors.json`
 - Logs: `journalctl --user -u display00d -f`
+
+### Autoconfiguración
+
+Solo actúa cuando cambia el conjunto de monitores conectados (nunca pisa lo que estés probando en la app):
+
+1. Si esa combinación ya tiene disposición guardada, se restaura tal cual.
+2. Si no, cada monitor conocido recupera su configuración y cada monitor nuevo se pone a la máxima resolución y, dentro de ella, la máxima tasa de refresco. Los que no estaban se colocan a la derecha. El resultado se guarda.
+3. Al confirmar cambios en la app, se guardan para esa combinación.
+
+La primera vez importa la configuración actual y la de `monitors.lua`, sin cambiar nada.
+
+### Modo tapa
 
 | Tapa    | Monitor externo activo | Pantalla interna                          |
 |---------|------------------------|-------------------------------------------|

@@ -1,11 +1,13 @@
-//! display00d: daemon mínimo que aplica el modo tapa en Hyprland.
+//! display00d: daemon mínimo de Display00 (sin interfaz, ~2 MB de RAM).
 //!
-//! - Escucha los eventos de monitores de Hyprland (socket2).
-//! - Lee la tapa en ACPI cada segundo (lectura de un fichero, coste despreciable).
-//! - Recalcula el estado completo cada 5 s como red de seguridad.
-//! - Mientras corre, bloquea la acción de tapa de logind para que cerrar la tapa nunca
-//!   suspenda ni apague el equipo.
-//! - Sobrevive a reinicios de Hyprland: si el socket se cierra, espera a la nueva instancia.
+//! Funciones (cada una con su interruptor en `~/.config/display00/settings.json`):
+//! - **Autoconfiguración**: al cambiar los monitores conectados, restaura el perfil de
+//!   esa combinación o configura los nuevos a máxima resolución y refresco.
+//! - **Modo tapa**: desactiva la pantalla interna al cerrar la tapa con un externo y
+//!   bloquea la acción de tapa de logind para que nunca suspenda el equipo.
+//!
+//! Escucha los eventos de monitores de Hyprland, lee la tapa en ACPI cada segundo y
+//! recalcula todo cada 5 s como red de seguridad. Sobrevive a reinicios de Hyprland.
 
 use std::process::{Child, Command, Stdio};
 use std::sync::mpsc::{self, RecvTimeoutError};
@@ -14,7 +16,9 @@ use std::time::{Duration, Instant};
 
 use display00_core::clamshell::{Clamshell, log};
 use display00_core::ipc::Hyprland;
-use display00_core::lid;
+use display00_core::lid::{self, Lid};
+use display00_core::profiles::AutoConfig;
+use display00_core::settings::Settings;
 
 const POLL: Duration = Duration::from_secs(1);
 const FULL_CHECK: Duration = Duration::from_secs(5);
@@ -27,25 +31,75 @@ enum Msg {
 
 /// Inhibidor de logind para la tapa. `cat` lee de una tubería nuestra: si el daemon muere
 /// por cualquier motivo, la tubería se cierra, `cat` termina y el bloqueo se libera solo.
-fn inhibit_lid() -> Option<Child> {
-    let child = Command::new("systemd-inhibit")
-        .args([
-            "--what=handle-lid-switch",
-            "--who=Display00",
-            "--why=Display00 gestiona la tapa del portátil",
-            "--mode=block",
-            "cat",
-        ])
-        .stdin(Stdio::piped())
-        .stdout(Stdio::null())
-        .spawn();
-    match child {
-        Ok(c) => Some(c),
-        Err(e) => {
-            log(&format!(
-                "aviso: no se pudo bloquear la acción de tapa de logind: {e}"
-            ));
-            None
+struct Inhibitor(Option<Child>);
+
+impl Inhibitor {
+    fn set(&mut self, on: bool) {
+        if let Some(c) = self.0.as_mut() {
+            if matches!(c.try_wait(), Ok(Some(_))) {
+                self.0 = None; // murió: se vuelve a pedir si hace falta
+            }
+        }
+        match (on, self.0.is_some()) {
+            (true, false) => {
+                let child = Command::new("systemd-inhibit")
+                    .args([
+                        "--what=handle-lid-switch",
+                        "--who=Display00",
+                        "--why=Display00 gestiona la tapa del portátil",
+                        "--mode=block",
+                        "cat",
+                    ])
+                    .stdin(Stdio::piped())
+                    .stdout(Stdio::null())
+                    .spawn();
+                match child {
+                    Ok(c) => self.0 = Some(c),
+                    Err(e) => log(&format!(
+                        "aviso: no se pudo bloquear la tapa en logind: {e}"
+                    )),
+                }
+            }
+            (false, true) => {
+                if let Some(mut c) = self.0.take() {
+                    let _ = c.kill();
+                    let _ = c.wait();
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
+struct Daemon {
+    hypr: Hyprland,
+    clamshell: Clamshell,
+    auto: AutoConfig,
+}
+
+impl Daemon {
+    fn step(&mut self, inhibitor: &mut Inhibitor) {
+        let settings = Settings::load();
+        let lid_closed = lid::state() == Some(Lid::Closed);
+
+        if settings.auto_configure {
+            // Con la tapa cerrada, la pantalla interna es cosa del modo tapa.
+            let skip_internal = settings.lid_mode && lid_closed;
+            match self.auto.tick(&self.hypr, skip_internal) {
+                Ok(true) => thread::sleep(DEBOUNCE), // dejar que Hyprland se asiente
+                Ok(false) => {}
+                Err(e) => log(&format!("error (autoconfiguración): {e}")),
+            }
+        }
+
+        inhibitor.set(settings.lid_mode);
+        let r = if settings.lid_mode {
+            self.clamshell.tick()
+        } else {
+            self.clamshell.release()
+        };
+        if let Err(e) = r {
+            log(&format!("error (modo tapa): {e}"));
         }
     }
 }
@@ -73,10 +127,8 @@ fn wait_for_hyprland() -> Hyprland {
     }
 }
 
-fn run_session(hypr: Hyprland) {
+fn run_session(hypr: Hyprland, inhibitor: &mut Inhibitor) {
     log(&format!("conectado a Hyprland {}", hypr.signature));
-    let (tx, rx) = mpsc::channel();
-
     let events = match hypr.events() {
         Ok(ev) => ev,
         Err(e) => {
@@ -85,6 +137,7 @@ fn run_session(hypr: Hyprland) {
             return;
         }
     };
+    let (tx, rx) = mpsc::channel();
     thread::spawn(move || {
         for line in events {
             if is_relevant(&line) && tx.send(Msg::Event).is_err() {
@@ -94,13 +147,12 @@ fn run_session(hypr: Hyprland) {
         let _ = tx.send(Msg::Closed);
     });
 
-    let mut cs = Clamshell::new(hypr);
-    let report = |r: Result<(), String>| {
-        if let Err(e) = r {
-            log(&format!("error: {e}"));
-        }
+    let mut d = Daemon {
+        clamshell: Clamshell::new(hypr.clone()),
+        auto: AutoConfig::default(),
+        hypr,
     };
-    report(cs.tick());
+    d.step(inhibitor);
     let mut last_full = Instant::now();
 
     loop {
@@ -109,7 +161,7 @@ fn run_session(hypr: Hyprland) {
                 // Los docks y adaptadores generan ráfagas de eventos: agrupar.
                 thread::sleep(DEBOUNCE);
                 while let Ok(Msg::Event) = rx.try_recv() {}
-                report(cs.tick());
+                d.step(inhibitor);
                 last_full = Instant::now();
             }
             Ok(Msg::Closed) | Err(RecvTimeoutError::Disconnected) => {
@@ -117,8 +169,8 @@ fn run_session(hypr: Hyprland) {
                 return;
             }
             Err(RecvTimeoutError::Timeout) => {
-                if lid::state() != cs.last_lid() || last_full.elapsed() >= FULL_CHECK {
-                    report(cs.tick());
+                if lid::state() != d.clamshell.last_lid() || last_full.elapsed() >= FULL_CHECK {
+                    d.step(inhibitor);
                     last_full = Instant::now();
                 }
             }
@@ -131,15 +183,8 @@ fn main() {
         println!("display00d {}", env!("CARGO_PKG_VERSION"));
         return;
     }
-    let mut inhibitor = inhibit_lid();
+    let mut inhibitor = Inhibitor(None);
     loop {
-        run_session(wait_for_hyprland());
-        // Si el inhibidor murió por lo que sea, volver a pedirlo.
-        if inhibitor
-            .as_mut()
-            .is_none_or(|c| matches!(c.try_wait(), Ok(Some(_))))
-        {
-            inhibitor = inhibit_lid();
-        }
+        run_session(wait_for_hyprland(), &mut inhibitor);
     }
 }

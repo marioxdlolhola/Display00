@@ -48,7 +48,7 @@ pub fn is_enabled() -> bool {
 fn unit_contents(bin: &Path) -> String {
     format!(
         "[Unit]
-Description=Display00: gestión de la tapa del portátil en Hyprland
+Description=Display00: autoconfiguración de monitores y modo tapa (Hyprland)
 After=graphical-session.target
 
 [Service]
@@ -92,4 +92,13 @@ pub fn disable() -> Result<(), String> {
         systemctl(&["disable", "--now", UNIT])?;
     }
     Ok(())
+}
+
+/// Arranca o para el daemon según los ajustes (lo necesita cualquier función activa).
+pub fn sync(settings: &crate::settings::Settings, source_binary: &Path) -> Result<(), String> {
+    if settings.needs_daemon() {
+        enable(source_binary)
+    } else {
+        disable()
+    }
 }

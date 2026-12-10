@@ -59,18 +59,6 @@ impl SavedOutput {
         }
     }
 
-    fn to_lua_file(&self) -> String {
-        let mut s = format!(
-            "hl.monitor({{\n    output = {:?},\n    mode = {:?},\n    position = {:?},\n    scale = {},\n",
-            self.output, self.mode, self.position, self.scale
-        );
-        if self.transform != 0 {
-            s.push_str(&format!("    transform = {},\n", self.transform));
-        }
-        s.push_str(&format!("    vrr = {}\n}})\n", u8::from(self.vrr)));
-        s
-    }
-
     fn to_lua(&self) -> String {
         format!(
             "hl.monitor({{ output = {:?}, mode = {:?}, position = {:?}, scale = {}, transform = {}, vrr = {}, disabled = false }})",
@@ -170,6 +158,27 @@ impl Clamshell {
         ))?;
         self.state.disabled_by_us = true;
         self.state.dpms_off_by_us = false;
+        Ok(())
+    }
+
+    /// Se ha desactivado el modo tapa: deshacer lo que hubiéramos hecho.
+    pub fn release(&mut self) -> Result<(), String> {
+        self.last_lid = lid::state();
+        if !self.state.disabled_by_us && !self.state.dpms_off_by_us {
+            return Ok(());
+        }
+        let monitors = self.hypr.monitors()?;
+        let Some(internal) = monitors.iter().find(|m| m.is_internal()).cloned() else {
+            return Ok(());
+        };
+        log("modo tapa desactivado: restaurando la pantalla interna");
+        if internal.disabled && self.state.disabled_by_us {
+            self.enable_internal(&internal)?;
+        }
+        self.dpms(&internal, true)?;
+        self.state.dpms_off_by_us = false;
+        self.state.disabled_by_us = false;
+        self.save();
         Ok(())
     }
 
@@ -328,12 +337,48 @@ fn lock_session() {
     }
 }
 
-/// Si el modo tapa mantiene desactivada esta salida, devuelve su regla real (la que
-/// tenía antes de cerrar la tapa) para guardarla en disco en vez de "desactivada".
-pub fn held_rule(output: &str) -> Option<String> {
-    let state: State = serde_json::from_str(&std::fs::read_to_string(state_path()).ok()?).ok()?;
+fn load_state() -> Option<State> {
+    serde_json::from_str(&std::fs::read_to_string(state_path()).ok()?).ok()
+}
+
+fn held_saved(m: &Monitor) -> Option<SavedOutput> {
+    if !(m.is_internal() && m.disabled) {
+        return None;
+    }
+    let state = load_state()?;
     let saved = state.saved?;
-    (state.disabled_by_us && saved.output == output).then(|| saved.to_lua_file())
+    (state.disabled_by_us && saved.output == m.output_id()).then_some(saved)
+}
+
+/// ¿Está esta salida desactivada por el modo tapa (y no por decisión del usuario)?
+pub fn is_held(m: &Monitor) -> bool {
+    held_saved(m).is_some()
+}
+
+/// El monitor "como debería estar": si el modo tapa lo tiene desactivado, devuelve su
+/// configuración real (la de antes de cerrar la tapa) y activo. Si no, tal cual.
+pub fn effective(m: &Monitor) -> Monitor {
+    let Some(saved) = held_saved(m) else {
+        return m.clone();
+    };
+    let mut e = m.clone();
+    e.disabled = false;
+    e.scale = saved.scale;
+    e.transform = saved.transform;
+    e.vrr = saved.vrr;
+    if let Some((x, y)) = saved.position.split_once('x') {
+        if let (Ok(x), Ok(y)) = (x.parse(), y.parse()) {
+            (e.x, e.y) = (x, y);
+        }
+    }
+    if let Some((res, hz)) = saved.mode.split_once('@') {
+        if let Some((w, h)) = res.split_once('x') {
+            if let (Ok(w), Ok(h), Ok(hz)) = (w.parse(), h.parse(), hz.parse()) {
+                (e.width, e.height, e.refresh_rate) = (w, h, hz);
+            }
+        }
+    }
+    e
 }
 
 pub fn log(msg: &str) {

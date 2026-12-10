@@ -3,6 +3,7 @@ import { listen } from "@tauri-apps/api/event";
 import { ConfirmDialog } from "./components/ConfirmDialog";
 import { LayoutCanvas } from "./components/LayoutCanvas";
 import { MonitorPanel } from "./components/MonitorPanel";
+import { SettingsDialog } from "./components/SettingsDialog";
 import {
   applyMonitors,
   confirmApply,
@@ -27,6 +28,7 @@ export default function App() {
   const [format, setFormat] = useState<"lua" | "conf">("lua");
   const [pending, setPending] = useState<number | null>(null); // segundos para revertir
   const [busy, setBusy] = useState(false);
+  const [showSettings, setShowSettings] = useState(false);
 
   const load = useCallback(async () => {
     try {
@@ -119,6 +121,9 @@ export default function App() {
           {dirty && <span className="chip chip-warn">Cambios sin aplicar</span>}
         </div>
         <div className="actions">
+          <button onClick={() => setShowSettings(true)} title="Ajustes">
+            Ajustes
+          </button>
           <button onClick={load} title="Volver a leer los monitores de Hyprland">
             Recargar
           </button>
@@ -154,6 +159,8 @@ export default function App() {
       </main>
 
       {toast && <div className="toast">{toast}</div>}
+
+      {showSettings && <SettingsDialog onClose={() => setShowSettings(false)} />}
 
       {pending !== null && (
         <ConfirmDialog seconds={pending} onKeep={keep} onRevert={revert} />

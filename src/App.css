@@ -207,3 +207,20 @@ button:disabled { opacity: .45; cursor: not-allowed; }
   animation: toast-in .2s ease-out;
 }
 @keyframes toast-in { from { opacity: 0; transform: translate(-50%, 8px); } }
+
+/* Ajustes */
+.modal.settings { width: min(620px, 92vw); }
+.settings-body { display: flex; flex-direction: column; gap: 22px; padding: 4px 18px 18px; overflow-y: auto; }
+.section-title { margin: 0 0 10px; font-size: 12px; font-weight: 600; color: var(--muted); text-transform: uppercase; letter-spacing: .6px; }
+.known { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 6px; }
+.known li {
+  display: flex; align-items: center; gap: 12px; padding: 10px 12px;
+  border-radius: 10px; background: var(--surface-2); border: 1px solid var(--border);
+}
+.known-text { display: flex; flex-direction: column; gap: 2px; flex: 1; min-width: 0; }
+.known-text strong { font-size: 13px; font-weight: 500; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.known-text small { color: var(--muted); font-size: 12px; }
+.dot { flex: none; width: 8px; height: 8px; border-radius: 50%; background: #3a4150; }
+.dot.on { background: #4ade80; box-shadow: 0 0 0 3px rgba(74,222,128,.15); }
+button.ghost { background: transparent; font-size: 12px; padding: 5px 10px; }
+button.ghost:hover { border-color: var(--danger); color: var(--danger); }

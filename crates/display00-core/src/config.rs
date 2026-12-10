@@ -83,18 +83,19 @@ pub fn to_conf(monitors: &[Monitor]) -> String {
 // Aplicar en caliente
 // ---------------------------------------------------------------------------
 
-/// Si el modo tapa tiene la pantalla interna desactivada (tapa cerrada), no se toca en
-/// caliente y se guarda con su configuración real, no como "desactivada".
-fn held_by_clamshell(m: &Monitor) -> Option<String> {
-    if m.is_internal() && m.disabled {
-        clamshell::held_rule(&m.output_id())
-    } else {
-        None
-    }
-}
-
 /// Aplica la disposición en Hyprland (no persiste: se pierde al recargar).
 pub fn apply(hypr: &Hyprland, monitors: &[Monitor]) -> Result<(), String> {
+    if monitors.iter().all(|m| m.disabled) {
+        return Err("No se pueden desactivar todas las pantallas".into());
+    }
+    apply_partial(hypr, monitors)
+}
+
+/// Aplica solo los monitores indicados (el resto no se toca).
+pub fn apply_partial(hypr: &Hyprland, monitors: &[Monitor]) -> Result<(), String> {
+    if monitors.is_empty() {
+        return Ok(());
+    }
     // Primero los activos y después los que se desactivan, para que Hyprland nunca se
     // quede sin salidas a mitad del cambio.
     let mut lua = String::new();
@@ -102,12 +103,9 @@ pub fn apply(hypr: &Hyprland, monitors: &[Monitor]) -> Result<(), String> {
         lua.push_str(&lua_rule(m));
     }
     for m in monitors.iter().filter(|m| m.disabled) {
-        if held_by_clamshell(m).is_none() {
+        if !clamshell::is_held(m) {
             lua.push_str(&lua_rule(m));
         }
-    }
-    if monitors.iter().all(|m| m.disabled) {
-        return Err("No se pueden desactivar todas las pantallas".into());
     }
     hypr.eval(&lua)
 }
@@ -154,6 +152,41 @@ fn lua_blocks(src: &str) -> Vec<(String, String)> {
     out
 }
 
+/// Lee las reglas de monitor de un `monitors.lua` (para importarlas la primera vez).
+pub fn parse_lua_rules(src: &str) -> Vec<(String, crate::profiles::MonitorConf)> {
+    fn field<'a>(block: &'a str, name: &str) -> Option<&'a str> {
+        block.lines().find_map(|l| {
+            let (k, v) = l.split_once('=')?;
+            (k.trim() == name).then(|| v.trim().trim_end_matches(',').trim().trim_matches('"'))
+        })
+    }
+    lua_blocks(src)
+        .into_iter()
+        .filter_map(|(output, block)| {
+            if field(&block, "disabled") == Some("true") {
+                return None;
+            }
+            let (res, hz) = field(&block, "mode")?.split_once('@')?;
+            let (w, h) = res.split_once('x')?;
+            Some((
+                output,
+                crate::profiles::MonitorConf {
+                    width: w.parse().ok()?,
+                    height: h.parse().ok()?,
+                    refresh: hz.parse().ok()?,
+                    scale: field(&block, "scale")
+                        .and_then(|v| v.parse().ok())
+                        .unwrap_or(1.0),
+                    transform: field(&block, "transform")
+                        .and_then(|v| v.parse().ok())
+                        .unwrap_or(0),
+                    vrr: field(&block, "vrr").is_some_and(|v| v != "0" && v != "false"),
+                },
+            ))
+        })
+        .collect()
+}
+
 /// Reglas `monitor=` de un fichero conf existente: (output, línea).
 fn conf_lines(src: &str) -> Vec<(String, String)> {
     src.lines()
@@ -172,12 +205,10 @@ pub fn render_file(monitors: &[Monitor], existing: &str, lua: bool) -> String {
     let current: Vec<String> = monitors.iter().map(Monitor::output_id).collect();
     let mut s = String::from(if lua { HEADER_LUA } else { HEADER_CONF });
     for m in monitors {
-        let held = if lua { held_by_clamshell(m) } else { None };
-        match held {
-            Some(rule) => s.push_str(&rule),
-            None if lua => s.push_str(&lua_rule(m)),
-            None => s.push_str(&conf_rule(m)),
-        }
+        // Si el modo tapa tiene la interna desactivada, se guarda su configuración
+        // real para que no arranque apagada la próxima vez.
+        let m = &clamshell::effective(m);
+        s.push_str(&if lua { lua_rule(m) } else { conf_rule(m) });
     }
     let previous = if lua {
         lua_blocks(existing)
@@ -273,6 +304,17 @@ hl.monitor({
             true,
         );
         assert_eq!(again.matches("hl.monitor(").count(), 2, "{again}");
+    }
+
+    #[test]
+    fn importa_reglas_de_nwg_displays() {
+        let rules = parse_lua_rules(NWG);
+        assert_eq!(rules.len(), 2);
+        assert_eq!(rules[1].0, "desc:CDY XGM27PRO2KV3 0000000000001");
+        assert_eq!(
+            (rules[1].1.width, rules[1].1.height, rules[1].1.refresh),
+            (2560, 1440, 59.95)
+        );
     }
 
     #[test]

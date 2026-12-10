@@ -8,6 +8,10 @@ use std::path::PathBuf;
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 pub struct Settings {
+    /// Modo tapa: desactivar la pantalla interna al cerrar la tapa con un externo.
+    pub lid_mode: bool,
+    /// Recordar la configuración de cada monitor y aplicar la mejor a los nuevos.
+    pub auto_configure: bool,
     /// Bloquear la sesión al cerrar la tapa sin monitor externo (o si este desaparece
     /// con la tapa cerrada).
     pub lock_on_lid_close: bool,
@@ -18,6 +22,8 @@ pub struct Settings {
 impl Default for Settings {
     fn default() -> Self {
         Self {
+            lid_mode: false,
+            auto_configure: true,
             lock_on_lid_close: true,
             lock_command: "loginctl lock-session".into(),
         }
@@ -33,6 +39,11 @@ fn path() -> PathBuf {
 }
 
 impl Settings {
+    /// ¿Hace falta el daemon?
+    pub fn needs_daemon(&self) -> bool {
+        self.lid_mode || self.auto_configure
+    }
+
     pub fn load() -> Self {
         std::fs::read_to_string(path())
             .ok()

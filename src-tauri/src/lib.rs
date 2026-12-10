@@ -1,6 +1,6 @@
 use display00_core::ipc::Hyprland;
 use display00_core::settings::Settings;
-use display00_core::{Monitor, config, lid, service};
+use display00_core::{Monitor, config, lid, profiles, service};
 use serde::Serialize;
 use std::sync::Mutex;
 use tauri::{AppHandle, Emitter, Manager, State};
@@ -57,29 +57,92 @@ async fn lid_status() -> Result<LidStatus, String> {
             lid::Lid::Open => "open",
             lid::Lid::Closed => "closed",
         }),
-        enabled: service::is_enabled(),
+        enabled: Settings::load().lid_mode,
         active: service::is_active(),
         conflict,
     })
 }
 
 /// Activa o desactiva el modo tapa (instala/arranca o para el daemon).
+fn daemon_binary() -> Result<std::path::PathBuf, String> {
+    let exe = std::env::current_exe().map_err(|e| e.to_string())?;
+    let daemon = exe.with_file_name("display00d");
+    if daemon.exists() {
+        Ok(daemon)
+    } else {
+        Err(format!(
+            "No se encuentra {}. Compílalo con: cargo build --release -p display00d",
+            daemon.display()
+        ))
+    }
+}
+
+/// Guarda los ajustes y arranca/para el daemon según haga falta.
+fn store_settings(settings: &Settings) -> Result<(), String> {
+    settings.save()?;
+    service::sync(settings, &daemon_binary()?)
+}
+
+/// Activa o desactiva el modo tapa.
 #[tauri::command]
 async fn set_lid_mode(enabled: bool) -> Result<LidStatus, String> {
-    if enabled {
-        let exe = std::env::current_exe().map_err(|e| e.to_string())?;
-        let daemon = exe.with_file_name("display00d");
-        if !daemon.exists() {
-            return Err(format!(
-                "No se encuentra {}. Compílalo con: cargo build --release -p display00d",
-                daemon.display()
-            ));
-        }
-        service::enable(&daemon)?;
-    } else {
-        service::disable()?;
-    }
+    let mut settings = Settings::load();
+    settings.lid_mode = enabled;
+    store_settings(&settings)?;
     lid_status().await
+}
+
+/// Activa o desactiva la autoconfiguración de monitores.
+#[tauri::command]
+async fn set_auto_configure(enabled: bool) -> Result<Settings, String> {
+    let mut settings = Settings::load();
+    settings.auto_configure = enabled;
+    store_settings(&settings)?;
+    Ok(settings)
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct KnownMonitor {
+    id: String,
+    conf: profiles::MonitorConf,
+    connected: bool,
+    profiles: usize,
+}
+
+/// Monitores recordados (los conectados primero).
+#[tauri::command]
+async fn known_monitors() -> Result<Vec<KnownMonitor>, String> {
+    let db = profiles::Db::load().unwrap_or_default();
+    let connected: Vec<String> = Hyprland::discover()
+        .and_then(|h| h.monitors())
+        .map(|ms| {
+            profiles::physical(&ms)
+                .into_iter()
+                .map(|(id, _)| id)
+                .collect()
+        })
+        .unwrap_or_default();
+    let mut list: Vec<KnownMonitor> = db
+        .monitors
+        .iter()
+        .map(|(id, conf)| KnownMonitor {
+            id: id.clone(),
+            conf: conf.clone(),
+            connected: connected.contains(id),
+            profiles: db.profiles.values().filter(|p| p.contains_key(id)).count(),
+        })
+        .collect();
+    list.sort_by_key(|k| (!k.connected, k.id.clone()));
+    Ok(list)
+}
+
+/// Olvida un monitor: la próxima vez que se conecte se tratará como nuevo.
+#[tauri::command]
+async fn forget_monitor(id: String) -> Result<(), String> {
+    let mut db = profiles::Db::load().unwrap_or_default();
+    db.forget(&id);
+    db.save()
 }
 
 #[tauri::command]
@@ -87,10 +150,15 @@ fn get_settings() -> Settings {
     Settings::load()
 }
 
+/// Guarda las opciones de bloqueo (los interruptores de funciones tienen sus propios
+/// comandos, para no pisarlos con un estado antiguo de la interfaz).
 #[tauri::command]
 fn save_settings(settings: Settings) -> Result<Settings, String> {
-    settings.save()?;
-    Ok(settings)
+    let mut current = Settings::load();
+    current.lock_on_lid_close = settings.lock_on_lid_close;
+    current.lock_command = settings.lock_command;
+    current.save()?;
+    Ok(current)
 }
 
 // ---------------------------------------------------------------------------
@@ -164,6 +232,10 @@ async fn confirm_apply(state: State<'_, PendingState>) -> Result<String, String>
         p.applied.take()
     };
     let monitors = applied.ok_or("No hay cambios pendientes de confirmar")?;
+    // Recordar esta configuración para este conjunto de monitores.
+    let mut db = profiles::Db::load().unwrap_or_default();
+    db.remember(&monitors);
+    db.save()?;
     let path = config::save(&monitors)?;
     Ok(path.display().to_string())
 }
@@ -196,7 +268,10 @@ pub fn run() {
             save_settings,
             apply_monitors,
             confirm_apply,
-            revert_apply
+            revert_apply,
+            set_auto_configure,
+            known_monitors,
+            forget_monitor
         ])
         .run(tauri::generate_context!())
         .expect("error al iniciar Display00");

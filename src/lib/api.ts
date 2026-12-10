@@ -1,5 +1,5 @@
 import { invoke } from "@tauri-apps/api/core";
-import type { ConfigPreview, LidStatus, Monitor, Settings } from "./types";
+import type { ConfigPreview, KnownMonitor, LidStatus, Monitor, Settings } from "./types";
 
 export const getMonitors = () => invoke<Monitor[]>("get_monitors");
 
@@ -22,3 +22,10 @@ export const applyMonitors = (monitors: Monitor[]) =>
 export const confirmApply = () => invoke<string>("confirm_apply");
 
 export const revertApply = () => invoke<void>("revert_apply");
+
+export const setAutoConfigure = (enabled: boolean) =>
+  invoke<Settings>("set_auto_configure", { enabled });
+
+export const knownMonitors = () => invoke<KnownMonitor[]>("known_monitors");
+
+export const forgetMonitor = (id: string) => invoke<void>("forget_monitor", { id });

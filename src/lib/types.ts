@@ -46,6 +46,22 @@ export function logicalSize(m: Monitor): { w: number; h: number } {
 }
 
 export interface Settings {
+  lidMode: boolean;
+  autoConfigure: boolean;
   lockOnLidClose: boolean;
   lockCommand: string;
+}
+
+export interface KnownMonitor {
+  id: string;
+  conf: {
+    width: number;
+    height: number;
+    refresh: number;
+    scale: number;
+    transform: number;
+    vrr: boolean;
+  };
+  connected: boolean;
+  profiles: number;
 }
