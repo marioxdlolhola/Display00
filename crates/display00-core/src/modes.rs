@@ -28,7 +28,9 @@ const TV_RESOLUTIONS: &[(u32, u32)] = &[
 ];
 
 /// Frecuencias de televisión (y sus variantes NTSC ×1000/1001).
-const TV_RATES: &[f64] = &[24.0, 25.0, 30.0, 48.0, 50.0, 60.0, 100.0, 120.0, 144.0, 200.0, 240.0];
+const TV_RATES: &[f64] = &[
+    24.0, 25.0, 30.0, 48.0, 50.0, 60.0, 100.0, 120.0, 144.0, 200.0, 240.0,
+];
 
 fn is_tv_rate(hz: f64) -> bool {
     TV_RATES
@@ -53,7 +55,12 @@ pub fn cvt_rb_modeline(w: u32, h: u32, hz: f64) -> String {
     const H_BLANK: u32 = 160; // 48 front porch + 32 sync + 80 back porch
     const V_FRONT: u32 = 3;
     const MIN_V_BACK: u32 = 6;
-    let v_sync = match (w * 9 == h * 16, w * 10 == h * 16, w * 3 == h * 4, w * 4 == h * 5) {
+    let v_sync = match (
+        w * 9 == h * 16,
+        w * 10 == h * 16,
+        w * 3 == h * 4,
+        w * 4 == h * 5,
+    ) {
         (true, ..) => 5,
         (_, true, ..) => 6,
         (_, _, true, _) => 4,
@@ -87,8 +94,25 @@ pub fn output_mode(m: &Monitor) -> String {
     if m.width == 0 || m.height == 0 {
         return "preferred".into();
     }
-    let (w, h, hz) = (m.width, m.height, m.refresh_rate);
-    if !m.name.starts_with("HDMI") || !is_tv_mode(w, h, hz) {
+    let (w, h, mut hz) = (m.width, m.height, m.refresh_rate);
+    if !m.name.starts_with("HDMI") {
+        return m.mode();
+    }
+    // Un modeline propio (p. ej. el CVT-RB de 60 Hz) se informa con un refresco que no
+    // está en la lista de modos (~59,7): se vuelve a su frecuencia de televisión
+    // nominal para regenerar el mismo modeline en vez de pedir un modo inexistente.
+    let listed = m
+        .available_modes
+        .iter()
+        .filter_map(|s| parse_mode(s))
+        .any(|(mw, mh, mhz)| mw == w && mh == h && (mhz - hz).abs() < 0.015);
+    if !listed
+        && !m.available_modes.is_empty()
+        && let Some(&r) = TV_RATES.iter().find(|&&r| (hz - r).abs() < 0.5)
+    {
+        hz = r;
+    }
+    if !is_tv_mode(w, h, hz) {
         return m.mode();
     }
     let pc = m
@@ -144,6 +168,18 @@ mod tests {
         let mut sxga = hdmi("HDMI-A-1", 75.03);
         (sxga.width, sxga.height) = (1280, 1024);
         assert_eq!(output_mode(&sxga), "1280x1024@75.03");
+    }
+
+    #[test]
+    fn modeline_informado_con_refresco_aproximado_se_regenera() {
+        // Hyprland informa ~59,72 Hz tras aplicar el modeline de 60: no debe escribirse
+        // "1920x1080@59.72", que no existe.
+        assert_eq!(
+            output_mode(&hdmi("HDMI-A-1", 59.72)),
+            "modeline 138.50 1920 1968 2000 2080 1080 1083 1088 1111 +hsync -vsync"
+        );
+        // Un modo listado no se toca.
+        assert_eq!(output_mode(&hdmi("HDMI-A-1", 119.98)), "1920x1080@119.98");
     }
 
     #[test]

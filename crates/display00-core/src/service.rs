@@ -65,19 +65,36 @@ WantedBy=default.target
     )
 }
 
-/// Instala (o actualiza) el daemon y lo arranca.
+/// Instala (o actualiza) el daemon y lo arranca. Si ya está instalado, idéntico y en
+/// marcha no se reinicia (los ajustes se leen en vivo): así activar o desactivar una
+/// opción no corta el daemon ni suelta el bloqueo de la tapa.
 pub fn enable(source_binary: &Path) -> Result<(), String> {
     let bin = installed_binary();
     std::fs::create_dir_all(bin.parent().unwrap()).map_err(|e| e.to_string())?;
-    // Copia + rename: permite actualizar aunque el binario antiguo esté en ejecución.
-    let tmp = bin.with_extension("new");
-    std::fs::copy(source_binary, &tmp)
-        .map_err(|e| format!("No se pudo copiar {}: {e}", source_binary.display()))?;
-    std::fs::rename(&tmp, &bin).map_err(|e| e.to_string())?;
+    let new_bytes = std::fs::read(source_binary)
+        .map_err(|e| format!("No se pudo leer {}: {e}", source_binary.display()))?;
+    let same_bin = std::fs::read(&bin).is_ok_and(|old| old == new_bytes);
+    if !same_bin {
+        // Copia + rename: permite actualizar aunque el binario antiguo esté en ejecución.
+        let tmp = bin.with_extension("new");
+        std::fs::write(&tmp, &new_bytes)
+            .map_err(|e| format!("No se pudo copiar {}: {e}", source_binary.display()))?;
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&tmp, std::fs::Permissions::from_mode(0o755))
+                .map_err(|e| e.to_string())?;
+        }
+        std::fs::rename(&tmp, &bin).map_err(|e| e.to_string())?;
+    }
 
     let unit = unit_path();
+    let unit_text = unit_contents(&bin);
+    let same_unit = std::fs::read_to_string(&unit).is_ok_and(|t| t == unit_text);
+    if same_bin && same_unit && is_enabled() && is_active() {
+        return Ok(());
+    }
     std::fs::create_dir_all(unit.parent().unwrap()).map_err(|e| e.to_string())?;
-    std::fs::write(&unit, unit_contents(&bin)).map_err(|e| e.to_string())?;
+    std::fs::write(&unit, unit_text).map_err(|e| e.to_string())?;
 
     systemctl(&["daemon-reload"])?;
     systemctl(&["enable", UNIT])?;

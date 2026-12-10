@@ -4,8 +4,11 @@ import { ConfirmDialog } from "./components/ConfirmDialog";
 import { LayoutCanvas } from "./components/LayoutCanvas";
 import { friendlyName, MonitorPanel } from "./components/MonitorPanel";
 import {
+  IconArrange,
   IconAuto,
   IconCode,
+  IconKeyboard,
+  IconUndo,
   IconLaptop,
   IconMonitor,
   IconMoon,
@@ -14,6 +17,7 @@ import {
   IconSun,
 } from "./components/icons";
 import { THEME_LABEL, type Theme, useTheme } from "./lib/theme";
+import { ShortcutsDialog } from "./components/ShortcutsDialog";
 import { SettingsDialog } from "./components/SettingsDialog";
 import {
   applyMonitors,
@@ -22,7 +26,9 @@ import {
   previewConfig,
   revertApply,
 } from "./lib/api";
-import { isInternal, type ConfigPreview, type Monitor } from "./lib/types";
+import { arrange } from "./lib/layout";
+import { settle } from "./lib/snap";
+import { isInternal, logicalSize, type ConfigPreview, type Monitor } from "./lib/types";
 import "./App.css";
 
 /** Campos que el usuario puede editar (para saber si hay cambios). */
@@ -51,12 +57,31 @@ export default function App() {
   const originalRef = useRef<Monitor[]>([]);
   const [selected, setSelected] = useState<number | null>(null);
   const [error, setError] = useState<string | null>(null);
-  const [toast, setToast] = useState<string | null>(null);
+  const [toast, setToast] = useState<{ msg: string; kind: "ok" | "error" } | null>(null);
+  const [loaded, setLoaded] = useState(false);
+  const [fitKey, setFitKey] = useState(0); // fuerza reencuadrar el lienzo
+  const [showKeys, setShowKeys] = useState(false);
+  const history = useRef<{ stack: Monitor[][]; last: number }>({ stack: [], last: 0 });
+  const [canUndo, setCanUndo] = useState(false);
+  const monitorsRef = useRef<Monitor[]>([]);
+  monitorsRef.current = monitors;
+  const nudgeTimer = useRef<ReturnType<typeof setTimeout>>(undefined);
   const [preview, setPreview] = useState<ConfigPreview | null>(null);
   const [format, setFormat] = useState<"lua" | "conf">("lua");
   const [pending, setPending] = useState<number | null>(null); // segundos para revertir
   const [busy, setBusy] = useState(false);
   const [showSettings, setShowSettings] = useState(false);
+
+  const flash = useCallback(
+    (msg: string, kind: "ok" | "error" = "ok") => setToast({ msg, kind }),
+    [],
+  );
+  const fail = useCallback((e: unknown) => flash(String(e), "error"), [flash]);
+
+  const resetHistory = () => {
+    history.current = { stack: [], last: 0 };
+    setCanUndo(false);
+  };
 
   const load = useCallback(async () => {
     try {
@@ -64,10 +89,16 @@ export default function App() {
       setMonitors(ms);
       setOriginal(ms);
       originalRef.current = ms;
-      setSelected((s) => s ?? ms.find((m) => m.focused)?.id ?? ms[0]?.id ?? null);
+      resetHistory();
+      setFitKey((k) => k + 1);
+      setSelected((s) =>
+        ms.some((m) => m.id === s) ? s : (ms.find((m) => m.focused)?.id ?? ms[0]?.id ?? null),
+      );
       setError(null);
     } catch (e) {
       setError(String(e));
+    } finally {
+      setLoaded(true);
     }
   }, []);
 
@@ -105,22 +136,53 @@ export default function App() {
     return () => {
       un.then((f) => f());
     };
-  }, [load]);
+  }, [load, flash]);
 
   useEffect(() => {
     if (!toast) return;
-    const t = setTimeout(() => setToast(null), 4000);
+    const t = setTimeout(() => setToast(null), toast.kind === "error" ? 9000 : 3500);
     return () => clearTimeout(t);
   }, [toast]);
-
-  const flash = (msg: string) => setToast(msg);
 
   const dirty = useMemo(() => {
     if (monitors.length !== original.length) return false;
     return monitors.some((m, i) => editable(m) !== editable(original[i]));
   }, [monitors, original]);
 
-  const update = (id: number, patch: Partial<Monitor>) =>
+  /** Guarda una instantánea para deshacer; los cambios seguidos (arrastre, teclas) se agrupan. */
+  const checkpoint = () => {
+    const h = history.current;
+    const now = Date.now();
+    if (now - h.last > 700) {
+      h.stack.push(monitorsRef.current);
+      if (h.stack.length > 50) h.stack.shift();
+      setCanUndo(true);
+    }
+    h.last = now;
+  };
+
+  const undo = () => {
+    const prev = history.current.stack.pop();
+    history.current.last = 0;
+    setCanUndo(history.current.stack.length > 0);
+    if (!prev) return;
+    // Si entretanto se conectó/desconectó una pantalla, la instantánea ya no es válida.
+    const cur = monitorsRef.current;
+    if (prev.length !== cur.length || prev.some((m, i) => m.id !== cur[i].id)) {
+      resetHistory();
+      return;
+    }
+    setMonitors(prev);
+  };
+
+  const discard = () => {
+    setMonitors(originalRef.current);
+    resetHistory();
+    setFitKey((k) => k + 1);
+  };
+
+  const update = (id: number, patch: Partial<Monitor>) => {
+    checkpoint();
     setMonitors((ms) => {
       const target = ms.find((m) => m.id === id);
       return ms.map((m) => {
@@ -130,6 +192,18 @@ export default function App() {
         return m;
       });
     });
+  };
+
+  const organize = () => {
+    const placed = arrange(
+      monitors.map((m) => ({ ...logicalSize(m), id: m.id, name: m.name, x: m.x, y: m.y, disabled: m.disabled, mirror: m.mirror })),
+    );
+    if (placed.size === 0) return;
+    checkpoint();
+    setMonitors((ms) => ms.map((m) => (placed.has(m.id) ? { ...m, ...placed.get(m.id)! } : m)));
+    setFitKey((k) => k + 1);
+    flash("Pantallas organizadas una junto a otra");
+  };
 
   const apply = async () => {
     setBusy(true);
@@ -138,7 +212,7 @@ export default function App() {
       const { revertIn } = await applyMonitors(monitors);
       setPending(revertIn);
     } catch (e) {
-      setError(String(e));
+      fail(e);
     } finally {
       setBusy(false);
     }
@@ -151,7 +225,7 @@ export default function App() {
       flash(`Guardado en ${path}`);
       await load();
     } catch (e) {
-      setError(String(e));
+      fail(e);
     }
   };
 
@@ -162,9 +236,70 @@ export default function App() {
       flash("Cambios revertidos");
       await load();
     } catch (e) {
-      setError(String(e));
+      fail(e);
     }
   };
+
+  const showPreview = async () => {
+    try {
+      setPreview(await previewConfig(monitors));
+    } catch (e) {
+      fail(e);
+    }
+  };
+
+  // Atajos de teclado. `act` siempre apunta a las funciones del último render.
+  const act = useRef({ apply: () => {}, discard: () => {}, undo: () => {}, nudge: (_dx: number, _dy: number) => {} });
+  const modalOpen = showSettings || !!preview || showKeys || pending !== null;
+  act.current = {
+    apply: () => void (dirty && !busy && apply()),
+    discard: () => void (dirty && !busy && discard()),
+    undo,
+    nudge: (dx, dy) => {
+      const me = monitorsRef.current.find((m) => m.id === selected);
+      if (!me || me.disabled || me.mirror) return;
+      update(me.id, { x: me.x + dx, y: me.y + dy });
+      // Al dejar de pulsar, se recoloca para que no quede suelta ni solapada.
+      clearTimeout(nudgeTimer.current);
+      nudgeTimer.current = setTimeout(() => {
+        const ms = monitorsRef.current;
+        const t = ms.find((m) => m.id === me.id);
+        if (!t) return;
+        const others = ms.filter((o) => o.id !== t.id && !o.mirror && !o.disabled).map((o) => ({ x: o.x, y: o.y, ...logicalSize(o) }));
+        const p = settle({ x: t.x, y: t.y, ...logicalSize(t) }, others);
+        if (p.x !== t.x || p.y !== t.y) update(t.id, p);
+      }, 600);
+    },
+  };
+
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (modalOpen) return;
+      const el = e.target as HTMLElement;
+      const typing = /^(INPUT|SELECT|TEXTAREA)$/.test(el.tagName);
+      const mod = e.ctrlKey || e.metaKey;
+      if (mod && (e.key === "Enter" || e.key.toLowerCase() === "s")) {
+        e.preventDefault();
+        act.current.apply();
+      } else if (mod && e.key.toLowerCase() === "z" && !typing) {
+        e.preventDefault();
+        act.current.undo();
+      } else if (e.key === "Escape" && !typing) {
+        act.current.discard();
+      } else if (e.key.startsWith("Arrow") && !typing && !mod && !e.altKey) {
+        const d = e.shiftKey ? 100 : 10;
+        const v = { ArrowLeft: [-d, 0], ArrowRight: [d, 0], ArrowUp: [0, -d], ArrowDown: [0, d] }[e.key];
+        if (v) {
+          e.preventDefault();
+          act.current.nudge(v[0], v[1]);
+        }
+      }
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [modalOpen]);
+
+  useEffect(() => () => clearTimeout(nudgeTimer.current), []);
 
   const current = monitors.find((m) => m.id === selected) ?? null;
 
@@ -193,37 +328,63 @@ export default function App() {
         <div className="actions">
           <button
             className="icon"
-            onClick={async () => setPreview(await previewConfig(monitors))}
-            title="Ver la configuración generada"
+            onClick={organize}
+            disabled={monitors.length < 2}
+            title="Organizar: colocar las pantallas activas una junto a otra"
+            aria-label="Organizar pantallas"
           >
+            <IconArrange />
+          </button>
+          <button
+            className="icon"
+            onClick={undo}
+            disabled={!canUndo}
+            title="Deshacer (Ctrl+Z)"
+            aria-label="Deshacer"
+          >
+            <IconUndo />
+          </button>
+          <span className="sep" />
+          <button className="icon" onClick={showPreview} title="Ver la configuración generada" aria-label="Ver la configuración generada">
             <IconCode />
           </button>
-          <button className="icon" onClick={load} title="Volver a leer las pantallas">
+          <button className="icon" onClick={load} title="Volver a leer las pantallas" aria-label="Volver a leer las pantallas">
             <IconRefresh />
           </button>
           <span className="sep" />
+          <button className="icon" onClick={() => setShowKeys(true)} title="Atajos de teclado" aria-label="Atajos de teclado">
+            <IconKeyboard />
+          </button>
           <button
             className="icon"
             onClick={() => setTheme(NEXT_THEME[theme])}
             title={`Tema: ${THEME_LABEL[theme]} (cambiar a ${THEME_LABEL[NEXT_THEME[theme]]})`}
+            aria-label="Cambiar tema"
           >
             {theme === "light" ? <IconSun /> : theme === "dark" ? <IconMoon /> : <IconAuto />}
           </button>
-          <button className="icon" onClick={() => setShowSettings(true)} title="Ajustes">
+          <button className="icon" onClick={() => setShowSettings(true)} title="Ajustes" aria-label="Ajustes">
             <IconSettings />
           </button>
         </div>
       </header>
 
       {error && (
-        <div className="error" onClick={() => setError(null)}>
-          {error}
+        <div className="error" role="alert">
+          <span>{error}</span>
+          <button onClick={load}>Reintentar</button>
+          <button className="ghost" onClick={() => setError(null)} aria-label="Cerrar aviso">
+            ✕
+          </button>
         </div>
       )}
 
       <main className="content">
         <LayoutCanvas
           monitors={monitors}
+          loaded={loaded}
+          fitKey={fitKey}
+          onRetry={load}
           selected={selected}
           onSelect={setSelected}
           onMove={(id, x, y) => update(id, { x, y })}
@@ -231,6 +392,7 @@ export default function App() {
         {current && (
           <MonitorPanel
             monitor={current}
+            original={original.find((o) => o.id === current.id)}
             monitors={monitors}
             onChange={(p) => update(current.id, p)}
           />
@@ -240,16 +402,26 @@ export default function App() {
       {(dirty || busy) && (
         <div className="action-bar">
           <span>Tienes cambios sin aplicar</span>
-          <button onClick={() => setMonitors(original)} disabled={busy}>
+          <button onClick={discard} disabled={busy} title="Descartar (Esc)">
             Descartar
           </button>
-          <button className="primary" disabled={busy} onClick={apply}>
+          <button className="primary" disabled={busy} onClick={apply} title="Aplicar (Ctrl+Intro)">
             {busy ? "Aplicando…" : "Aplicar cambios"}
           </button>
         </div>
       )}
 
-      {toast && <div className="toast">{toast}</div>}
+      {toast && (
+        <div
+          className={`toast ${toast.kind}`}
+          role={toast.kind === "error" ? "alert" : "status"}
+          onClick={() => setToast(null)}
+        >
+          {toast.msg}
+        </div>
+      )}
+
+      {showKeys && <ShortcutsDialog onClose={() => setShowKeys(false)} />}
 
       {showSettings && <SettingsDialog onClose={() => setShowSettings(false)} />}
 
@@ -258,7 +430,7 @@ export default function App() {
       )}
 
       {preview && (
-        <div className="modal-backdrop" onClick={() => setPreview(null)}>
+        <div className="modal-backdrop" onClick={() => setPreview(null)} onKeyDown={(e) => e.key === "Escape" && setPreview(null)}>
           <div className="modal" onClick={(e) => e.stopPropagation()}>
             <header>
               <h2>Configuración generada</h2>
@@ -279,10 +451,16 @@ export default function App() {
             </header>
             <pre>{preview[format]}</pre>
             <footer>
-              <button onClick={() => navigator.clipboard.writeText(preview[format])}>
+              <button
+                onClick={() =>
+                  navigator.clipboard
+                    .writeText(preview[format])
+                    .then(() => flash("Copiado al portapapeles"), fail)
+                }
+              >
                 Copiar
               </button>
-              <button className="primary" onClick={() => setPreview(null)}>
+              <button className="primary" autoFocus onClick={() => setPreview(null)}>
                 Cerrar
               </button>
             </footer>

@@ -1,9 +1,11 @@
-import type { ReactNode } from "react";
-import { isInternal, type Monitor } from "../lib/types";
+import { type ReactNode, useEffect, useState } from "react";
+import { isValidScale, nearestValidScale, parseCoord, validScales } from "../lib/layout";
+import { isInternal, logicalSize, type Monitor } from "../lib/types";
 import { LidCard } from "./LidCard";
 
 interface Props {
   monitor: Monitor;
+  original?: Monitor;
   monitors: Monitor[];
   onChange: (patch: Partial<Monitor>) => void;
 }
@@ -18,8 +20,6 @@ const TRANSFORMS = [
   "Volteado 180°",
   "Volteado 270°",
 ];
-
-const SCALES = [0.5, 0.75, 1, 1.25, 1.5, 1.6, 1.75, 2, 2.5, 3];
 
 interface Mode {
   width: number;
@@ -41,6 +41,40 @@ export function friendlyName(m: Monitor) {
   if (isInternal(m)) return "Pantalla del portátil";
   const name = [m.make, m.model].filter(Boolean).join(" ").trim();
   return name || m.name;
+}
+
+/** Campo con etiqueta y marca de "modificado". */
+function Field({ label, changed, children }: { label: string; changed?: boolean; children: ReactNode }) {
+  return (
+    <label className={`field ${changed ? "changed" : ""}`}>
+      <span>{label}</span>
+      {children}
+    </label>
+  );
+}
+
+/** Entero con borrador local: no propaga texto inválido y se resincroniza al cambiar el valor. */
+function CoordInput({ value, onCommit, label, changed }: { value: number; onCommit: (n: number) => void; label: string; changed?: boolean }) {
+  const [text, setText] = useState(String(value));
+  useEffect(() => setText(String(value)), [value]);
+  const parsed = parseCoord(text);
+  return (
+    <Field label={label} changed={changed}>
+      <input
+        type="text"
+        inputMode="numeric"
+        className={parsed === null ? "invalid" : ""}
+        aria-invalid={parsed === null}
+        value={text}
+        onChange={(e) => {
+          setText(e.target.value);
+          const n = parseCoord(e.target.value);
+          if (n !== null) onCommit(n);
+        }}
+        onBlur={() => setText(String(value))}
+      />
+    </Field>
+  );
 }
 
 function Section({ title, children }: { title: string; children: ReactNode }) {
@@ -77,7 +111,7 @@ function Switch({
 
 /** Selector Extender / Duplicar. Solo en pantallas externas: duplicar la del portátil
  *  dejaría el sistema sin una pantalla propia que controlar. */
-function DisplayMode({ m, monitors, onChange }: { m: Monitor } & Omit<Props, "monitor">) {
+function DisplayMode({ m, orig, monitors, onChange }: { m: Monitor; orig?: Monitor } & Omit<Props, "monitor" | "original">) {
   // Orígenes válidos: otras pantallas activas que no son a su vez un espejo.
   const sources = monitors
     .filter((o) => o.name !== m.name && !o.disabled && !o.mirror)
@@ -111,8 +145,7 @@ function DisplayMode({ m, monitors, onChange }: { m: Monitor } & Omit<Props, "mo
       </div>
 
       {m.mirror ? (
-        <div className="field">
-          <span>Mostrar lo mismo que</span>
+        <Field label="Mostrar lo mismo que" changed={!!orig && orig.mirror !== m.mirror}>
           <select value={m.mirror} onChange={(e) => onChange({ mirror: e.target.value })}>
             {source && !sources.includes(source) && (
               <option value={source.name}>{friendlyName(source)} ({source.name})</option>
@@ -123,7 +156,7 @@ function DisplayMode({ m, monitors, onChange }: { m: Monitor } & Omit<Props, "mo
               </option>
             ))}
           </select>
-        </div>
+        </Field>
       ) : (
         <p className="hint">
           {mirroredBy.length > 0
@@ -137,7 +170,7 @@ function DisplayMode({ m, monitors, onChange }: { m: Monitor } & Omit<Props, "mo
   );
 }
 
-export function MonitorPanel({ monitor: m, monitors, onChange }: Props) {
+export function MonitorPanel({ monitor: m, original: o, monitors, onChange }: Props) {
   const modes = parseModes(m.availableModes);
   if (!modes.some((md) => md.width === m.width && md.height === m.height)) {
     modes.unshift({ width: m.width, height: m.height, refreshRate: m.refreshRate });
@@ -165,11 +198,15 @@ export function MonitorPanel({ monitor: m, monitors, onChange }: Props) {
     const best = Math.max(
       ...modes.filter((md) => md.width === w && md.height === h).map((md) => md.refreshRate),
     );
-    onChange({ width: w, height: h, refreshRate: best });
+    onChange({ width: w, height: h, refreshRate: best, scale: nearestValidScale(w, h, m.scale) });
   };
 
   const maxPixels = resolutions[0] ? resolutions[0].width * resolutions[0].height : 0;
   const maxRate = rates[0]?.[0];
+  const scales = validScales(m.width, m.height, m.scale);
+  const ch = (k: keyof Monitor) => !!o && o[k] !== m[k];
+  const { w: lw, h: lh } = logicalSize(m);
+  const exact = isValidScale(m.width, m.height, m.scale);
 
   return (
     <aside className="panel">
@@ -193,11 +230,10 @@ export function MonitorPanel({ monitor: m, monitors, onChange }: Props) {
       />
 
       <fieldset className="panel-body" disabled={m.disabled}>
-        {!isInternal(m) && <DisplayMode m={m} monitors={monitors} onChange={onChange} />}
+        {!isInternal(m) && <DisplayMode m={m} orig={o} monitors={monitors} onChange={onChange} />}
 
         <Section title="Imagen">
-          <div className="field">
-            <span>Resolución</span>
+          <Field label="Resolución" changed={ch("width") || ch("height")}>
             <select
               value={resKey(m.width, m.height)}
               onChange={(e) => changeResolution(e.target.value)}
@@ -209,9 +245,8 @@ export function MonitorPanel({ monitor: m, monitors, onChange }: Props) {
                 </option>
               ))}
             </select>
-          </div>
-          <div className="field">
-            <span>Frecuencia de actualización</span>
+          </Field>
+          <Field label="Frecuencia de actualización" changed={ch("refreshRate")}>
             <select
               value={currentGroup}
               onChange={(e) => {
@@ -226,20 +261,18 @@ export function MonitorPanel({ monitor: m, monitors, onChange }: Props) {
                 </option>
               ))}
             </select>
-          </div>
+          </Field>
           <div className="row">
-            <div className="field">
-              <span>Escala</span>
+            <Field label="Escala" changed={ch("scale")}>
               <select value={m.scale} onChange={(e) => onChange({ scale: +e.target.value })}>
-                {(SCALES.includes(m.scale) ? SCALES : [m.scale, ...SCALES]).map((s) => (
+                {scales.map((s) => (
                   <option key={s} value={s}>
                     {Math.round(s * 100)} %
                   </option>
                 ))}
               </select>
-            </div>
-            <div className="field">
-              <span>Rotación</span>
+            </Field>
+            <Field label="Rotación" changed={ch("transform")}>
               <select
                 value={m.transform}
                 onChange={(e) => onChange({ transform: +e.target.value })}
@@ -250,8 +283,17 @@ export function MonitorPanel({ monitor: m, monitors, onChange }: Props) {
                   </option>
                 ))}
               </select>
-            </div>
+            </Field>
           </div>
+          <p className={exact ? "hint logical" : "warn"}>
+            {exact ? (
+              <>
+                Se verá como <strong>{lw}×{lh}</strong>
+              </>
+            ) : (
+              <>Esta escala no encaja con la resolución: Hyprland elegirá otra. Elige una de la lista.</>
+            )}
+          </p>
           <Switch
             label="Frecuencia variable (VRR)"
             hint="Adaptive Sync / FreeSync. Reduce los tirones en juegos y vídeo."
@@ -267,14 +309,8 @@ export function MonitorPanel({ monitor: m, monitors, onChange }: Props) {
             </p>
           )}
           <fieldset className="row plain" disabled={!!m.mirror}>
-            <div className="field">
-              <span>X</span>
-              <input type="number" value={m.x} onChange={(e) => onChange({ x: +e.target.value })} />
-            </div>
-            <div className="field">
-              <span>Y</span>
-              <input type="number" value={m.y} onChange={(e) => onChange({ y: +e.target.value })} />
-            </div>
+            <CoordInput label="X" value={m.x} changed={ch("x")} onCommit={(x) => onChange({ x })} />
+            <CoordInput label="Y" value={m.y} changed={ch("y")} onCommit={(y) => onChange({ y })} />
           </fieldset>
           <p className="hint">También puedes arrastrar la pantalla en el lienzo.</p>
         </Section>

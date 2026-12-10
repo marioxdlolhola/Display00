@@ -13,10 +13,16 @@
 //! Solo se reactiva la pantalla interna con la tapa abierta si la desactivamos nosotros
 //! (o si la tapa acaba de abrirse), para respetar a quien la apague a propósito.
 //! El DPMS solo se enciende si lo apagamos nosotros, para no pelear con hypridle.
+//!
+//! Anti-parpadeo (cable que se desconecta y vuelve en un segundo):
+//! - con la tapa cerrada, si el externo desaparece se espera `GRACE` antes de reactivar la
+//!   interna (si vuelve antes, no se toca nada);
+//! - el bloqueo solo se lanza cuando las salidas llevan `SETTLE` sin cambios, y nunca si
+//!   ya hay un bloqueador en marcha (hyprlock aborta si las salidas cambian al arrancar).
 
 use std::path::PathBuf;
 use std::thread::sleep;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
 
@@ -92,10 +98,24 @@ fn state_path() -> PathBuf {
     base.join("display00").join("clamshell.json")
 }
 
+/// Espera antes de reactivar la interna (tapa cerrada) cuando desaparece el externo.
+pub const GRACE: Duration = Duration::from_secs(3);
+/// Tiempo sin altas/bajas de salidas antes de lanzar el bloqueo.
+pub const SETTLE: Duration = Duration::from_millis(1500);
+
 pub struct Clamshell {
     hypr: Hyprland,
     state: State,
     last_lid: Option<Lid>,
+    /// Último conjunto de salidas visto (nombre, desactivada) y cuándo cambió.
+    outputs: Vec<(String, bool)>,
+    changed_at: Instant,
+    /// Desde cuándo no hay externo activo (None si lo hay).
+    absent_since: Option<Instant>,
+    /// Hay un bloqueo por lanzar cuando las salidas se asienten.
+    lock_pending: bool,
+    /// Cuándo hace falta volver a evaluar sin esperar a otro evento.
+    wake: Option<Instant>,
 }
 
 impl Clamshell {
@@ -108,7 +128,22 @@ impl Clamshell {
             hypr,
             state,
             last_lid: None,
+            outputs: Vec::new(),
+            changed_at: Instant::now(),
+            absent_since: None,
+            lock_pending: false,
+            wake: None,
         }
+    }
+
+    /// Hyprland ha anunciado un alta/baja de salida: reinicia el reloj de estabilidad.
+    pub fn note_outputs_event(&mut self) {
+        self.changed_at = Instant::now();
+    }
+
+    /// Instante en que hay que volver a llamar a `tick` (fin de gracia o de asentamiento).
+    pub fn next_wake(&self) -> Option<Instant> {
+        self.wake
     }
 
     /// Último estado de tapa visto (para detectar cambios con lecturas baratas).
@@ -122,7 +157,10 @@ impl Clamshell {
             let _ = std::fs::create_dir_all(dir);
         }
         if let Ok(json) = serde_json::to_string_pretty(&self.state) {
-            let _ = std::fs::write(p, json);
+            let tmp = p.with_extension("json.new");
+            if std::fs::write(&tmp, json).is_ok() {
+                let _ = std::fs::rename(tmp, p);
+            }
         }
     }
 
@@ -213,6 +251,8 @@ impl Clamshell {
     /// Se ha desactivado el modo tapa: deshacer lo que hubiéramos hecho.
     pub fn release(&mut self) -> Result<(), String> {
         self.last_lid = lid::state();
+        self.lock_pending = false;
+        self.wake = None;
         if !self.state.disabled_by_us && !self.state.dpms_off_by_us {
             return self.remirror();
         }
@@ -233,6 +273,11 @@ impl Clamshell {
 
     /// Recalcula y aplica el estado deseado.
     pub fn tick(&mut self) -> Result<(), String> {
+        // Si algo falla no se queda un despertar vencido (bucle activo): se reintenta en 1 s.
+        let retry = self
+            .wake
+            .take()
+            .map(|_| Instant::now() + Duration::from_secs(1));
         let Some(lid) = lid::state() else {
             return Ok(()); // sin tapa: nada que hacer
         };
@@ -249,13 +294,41 @@ impl Clamshell {
             ));
         }
 
-        let monitors = self.hypr.monitors()?;
+        let monitors = match self.hypr.monitors() {
+            Ok(m) => m,
+            Err(e) => {
+                self.wake = retry; // no perder el despertar pendiente por un fallo puntual
+                return Err(e);
+            }
+        };
         let Some(internal) = monitors.iter().find(|m| m.is_internal()).cloned() else {
             return Ok(());
         };
         let external_active = monitors
             .iter()
             .any(|m| !m.is_internal() && !m.is_virtual() && !m.disabled);
+
+        let now = Instant::now();
+        let mut outputs: Vec<(String, bool)> = monitors
+            .iter()
+            .map(|m| (m.name.clone(), m.disabled))
+            .collect();
+        outputs.sort_unstable();
+        if outputs != self.outputs {
+            self.outputs = outputs;
+            self.changed_at = now;
+        }
+        if external_active {
+            self.absent_since = None;
+        } else {
+            self.absent_since.get_or_insert(now);
+        }
+        if lid == Lid::Closed && !external_active {
+            // Bloquear al cerrar sin externo, o si el externo desaparece con la tapa cerrada.
+            self.lock_pending |= lid_changed || internal.disabled;
+        } else {
+            self.lock_pending = false;
+        }
 
         // Recordar la configuración de la interna mientras está activa.
         if !internal.disabled {
@@ -266,19 +339,30 @@ impl Clamshell {
             }
         }
 
-        let actions = decide(&Input {
-            lid,
-            lid_changed,
-            external_active,
-            internal_disabled: internal.disabled,
-            internal_dpms_on: internal.dpms_status,
-            disabled_by_us: self.state.disabled_by_us,
-            dpms_off_by_us: self.state.dpms_off_by_us,
-        });
+        let actions = decide_timed(
+            &Input {
+                lid,
+                lid_changed,
+                external_active,
+                internal_disabled: internal.disabled,
+                internal_dpms_on: internal.dpms_status,
+                disabled_by_us: self.state.disabled_by_us,
+                dpms_off_by_us: self.state.dpms_off_by_us,
+            },
+            &Timing {
+                external_absent: self
+                    .absent_since
+                    .map_or(Duration::ZERO, |t| now.saturating_duration_since(t)),
+                stable_for: now.saturating_duration_since(self.changed_at),
+                lock_pending: self.lock_pending,
+            },
+        );
+        let mut internal_off = internal.disabled;
         let mut result = Ok(());
         for action in actions {
             let r = match action {
                 Action::Lock => {
+                    self.lock_pending = false;
                     lock_session();
                     Ok(())
                 }
@@ -287,7 +371,10 @@ impl Clamshell {
                     if lid == Lid::Closed {
                         log("no queda ningún monitor externo: restaurando la pantalla interna");
                     }
-                    self.enable_internal(&internal)
+                    self.enable_internal(&internal).map(|_| {
+                        internal_off = false;
+                        self.changed_at = Instant::now();
+                    })
                 }
                 Action::DpmsOff => self.dpms(&internal, false).map(|_| {
                     self.state.dpms_off_by_us = true;
@@ -301,6 +388,23 @@ impl Clamshell {
                 break;
             }
         }
+        // ¿Cuándo hay que volver a mirar sin que llegue ningún evento?
+        let after = Instant::now();
+        self.wake = if lid == Lid::Closed && !external_active {
+            if internal_off {
+                let absent = self
+                    .absent_since
+                    .map_or(Duration::ZERO, |t| after.saturating_duration_since(t));
+                Some(GRACE.saturating_sub(absent))
+            } else if self.lock_pending {
+                Some(SETTLE.saturating_sub(after.saturating_duration_since(self.changed_at)))
+            } else {
+                None
+            }
+            .map(|d| after + d.max(Duration::from_millis(250)))
+        } else {
+            None
+        };
         if result.is_ok() && lid == Lid::Open {
             result = self.remirror();
         }
@@ -370,11 +474,70 @@ pub fn decide(i: &Input) -> Vec<Action> {
     }
 }
 
+/// Datos de tiempo para `decide_timed` (inyectables en los tests).
+#[derive(Debug, Clone, Copy)]
+pub struct Timing {
+    /// Cuánto lleva sin haber ningún externo activo.
+    pub external_absent: Duration,
+    /// Cuánto llevan las salidas sin altas/bajas.
+    pub stable_for: Duration,
+    /// Hay un bloqueo pendiente de lanzar.
+    pub lock_pending: bool,
+}
+
+/// `decide` más el anti-parpadeo: con la tapa cerrada y sin externo, la interna no se
+/// reactiva hasta pasado `GRACE`, y el bloqueo (`Lock`) solo sale cuando está pendiente,
+/// la interna ya está activa y las salidas llevan `SETTLE` quietas. El `Lock` de `decide`
+/// se sustituye por esta lógica.
+pub fn decide_timed(i: &Input, t: &Timing) -> Vec<Action> {
+    if i.lid == Lid::Closed && !i.external_active && i.internal_disabled {
+        // El externo ha desaparecido (quizá solo un segundo): esperar antes de tocar nada.
+        return if t.external_absent >= GRACE {
+            vec![Action::Enable, Action::DpmsOff]
+        } else {
+            vec![]
+        };
+    }
+    let mut a: Vec<Action> = decide(i)
+        .into_iter()
+        .filter(|a| *a != Action::Lock)
+        .collect();
+    if i.lid == Lid::Closed && !i.external_active && t.lock_pending && t.stable_for >= SETTLE {
+        a.push(Action::Lock);
+    }
+    a
+}
+
+/// ¿Hay un proceso con este nombre (`comm`)? Lee /proc, sin lanzar procesos.
+fn process_running(name: &str) -> bool {
+    let name: String = name.chars().take(15).collect(); // `comm` se trunca a 15
+    std::fs::read_dir("/proc").is_ok_and(|d| {
+        d.flatten().any(|e| {
+            e.file_name()
+                .to_string_lossy()
+                .bytes()
+                .all(|b| b.is_ascii_digit())
+                && std::fs::read_to_string(e.path().join("comm"))
+                    .is_ok_and(|c| c.trim_end() == name)
+        })
+    })
+}
+
 /// Bloquea la sesión según los ajustes. `setsid -f` desacopla el bloqueador para que
 /// el daemon no espere por él ni lo arrastre si se reinicia.
 fn lock_session() {
     let settings = Settings::load();
     if !settings.lock_on_lid_close || settings.lock_command.trim().is_empty() {
+        return;
+    }
+    let program = settings
+        .lock_command
+        .split_whitespace()
+        .next()
+        .and_then(|p| p.rsplit('/').next())
+        .unwrap_or("");
+    if process_running("hyprlock") || (!program.is_empty() && process_running(program)) {
+        log("ya hay un bloqueo en marcha: no se lanza otro");
         return;
     }
     log(&format!("bloqueando sesión: {}", settings.lock_command));
@@ -418,17 +581,16 @@ pub fn effective(m: &Monitor) -> Monitor {
     e.scale = saved.scale;
     e.transform = saved.transform;
     e.vrr = saved.vrr;
-    if let Some((x, y)) = saved.position.split_once('x') {
-        if let (Ok(x), Ok(y)) = (x.parse(), y.parse()) {
-            (e.x, e.y) = (x, y);
-        }
+    if let Some((x, y)) = saved.position.split_once('x')
+        && let (Ok(x), Ok(y)) = (x.parse(), y.parse())
+    {
+        (e.x, e.y) = (x, y);
     }
-    if let Some((res, hz)) = saved.mode.split_once('@') {
-        if let Some((w, h)) = res.split_once('x') {
-            if let (Ok(w), Ok(h), Ok(hz)) = (w.parse(), h.parse(), hz.parse()) {
-                (e.width, e.height, e.refresh_rate) = (w, h, hz);
-            }
-        }
+    if let Some((res, hz)) = saved.mode.split_once('@')
+        && let Some((w, h)) = res.split_once('x')
+        && let (Ok(w), Ok(h), Ok(hz)) = (w.parse(), h.parse(), hz.parse())
+    {
+        (e.width, e.height, e.refresh_rate) = (w, h, hz);
     }
     e
 }
@@ -594,5 +756,74 @@ mod tests {
             ..base()
         };
         assert_eq!(decide(&i), vec![]);
+    }
+
+    fn closed_no_ext() -> Input {
+        Input {
+            lid: Lid::Closed,
+            ..base()
+        }
+    }
+
+    const fn t(absent_ms: u64, stable_ms: u64, pending: bool) -> Timing {
+        Timing {
+            external_absent: Duration::from_millis(absent_ms),
+            stable_for: Duration::from_millis(stable_ms),
+            lock_pending: pending,
+        }
+    }
+
+    #[test]
+    fn gracia_antes_de_reactivar_la_interna() {
+        let i = Input {
+            internal_disabled: true,
+            disabled_by_us: true,
+            ..closed_no_ext()
+        };
+        assert_eq!(decide_timed(&i, &t(1000, 0, true)), vec![]);
+        assert_eq!(decide_timed(&i, &t(2999, 5000, true)), vec![]);
+        assert_eq!(decide_timed(&i, &t(3000, 0, true)), vec![Enable, DpmsOff]);
+    }
+
+    #[test]
+    fn el_bloqueo_espera_a_que_las_salidas_se_asienten() {
+        let i = Input {
+            lid_changed: true,
+            ..closed_no_ext()
+        };
+        assert_eq!(decide_timed(&i, &t(0, 200, true)), vec![DpmsOff]);
+        assert_eq!(decide_timed(&i, &t(0, 1500, true)), vec![DpmsOff, Lock]);
+        // Sin bloqueo pendiente no se bloquea nunca.
+        assert_eq!(decide_timed(&i, &t(0, 9000, false)), vec![DpmsOff]);
+    }
+
+    #[test]
+    fn no_bloquea_con_externo_ni_con_tapa_abierta() {
+        let ext = Input {
+            external_active: true,
+            ..closed_no_ext()
+        };
+        assert!(!decide_timed(&ext, &t(0, 9000, true)).contains(&Lock));
+        assert!(!decide_timed(&base(), &t(0, 9000, true)).contains(&Lock));
+    }
+
+    #[test]
+    fn el_externo_vuelve_dentro_de_la_gracia_no_hace_nada_raro() {
+        // Interna ya desactivada y externo de vuelta: estable, sin acciones ni bloqueo.
+        let i = Input {
+            external_active: true,
+            internal_disabled: true,
+            disabled_by_us: true,
+            ..closed_no_ext()
+        };
+        assert_eq!(decide_timed(&i, &t(0, 100, false)), vec![]);
+    }
+
+    #[test]
+    fn tras_reactivar_la_interna_el_bloqueo_espera_el_asentamiento() {
+        // Tras `Enable` la interna está activa y el reloj de estabilidad se reinicia.
+        let i = closed_no_ext();
+        assert_eq!(decide_timed(&i, &t(5000, 0, true)), vec![DpmsOff]);
+        assert_eq!(decide_timed(&i, &t(5000, 1500, true)), vec![DpmsOff, Lock]);
     }
 }

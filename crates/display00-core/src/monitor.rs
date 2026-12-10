@@ -79,6 +79,10 @@ impl Monitor {
 /// ¿Existe un conector DRM físico con este nombre (`/sys/class/drm/cardN-<nombre>`)?
 /// Si no se puede leer sysfs, se asume que sí (mejor no ignorar un monitor real).
 fn connector_exists(name: &str) -> bool {
+    // Solo para tests de integración: no consultar el hardware de la máquina.
+    if std::env::var_os("DISPLAY00_ASSUME_CONNECTORS").is_some() {
+        return true;
+    }
     let Ok(dir) = std::fs::read_dir("/sys/class/drm") else {
         return true;
     };

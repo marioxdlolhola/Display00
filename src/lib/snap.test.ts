@@ -20,3 +20,13 @@ eq(settle({ x: 1500, y: 50, w: 1920, h: 1080 }, [A]), { x: 1920, y: 50 }, "solap
 eq(settle({ x: 1920, y: 300, w: 1920, h: 1080 }, [A]), { x: 1920, y: 300 }, "pegada -> se queda");
 // Solo tocando en una esquina: se corrige.
 eq(settle({ x: 1920, y: 1080, w: 1920, h: 1080 }, [A]), { x: 1920, y: 0 }, "solo esquina -> alineada con el borde superior");
+// Escalas y disposición
+import { arrange, isValidScale, nearestValidScale, parseCoord, validScales } from "./layout.ts";
+eq(validScales(1920, 1080, 1).includes(1.75), false, "1080p no ofrece 175% (no exacta)");
+eq(isValidScale(2560, 1440, 1.5), false, "2560x1440 a 150% no es exacta");
+eq(isValidScale(1920, 1080, 1.25), true, "1080p a 125% = 1536x864");
+eq(nearestValidScale(2560, 1440, 1.5) === 1.5, false, "escala inválida se corrige");
+eq(parseCoord("12a"), null, "coordenada con basura");
+eq(parseCoord("-40"), -40, "coordenada negativa");
+const P = (id: number, x: number, w: number, extra = {}) => ({ id, name: "m" + id, x, y: 500, w, h: 1080, disabled: false, mirror: null, ...extra });
+eq([...arrange([P(2, 3000, 1280), P(1, 0, 1920), P(3, 9, 800, { disabled: true })])], [[1, { x: 0, y: 0 }], [2, { x: 1920, y: 0 }]], "organizar: lado a lado, arriba, sin huecos");

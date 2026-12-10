@@ -62,7 +62,7 @@ impl Hyprland {
                 ))
             })
             .collect();
-        candidates.sort_by(|a, b| b.0.cmp(&a.0));
+        candidates.sort_by_key(|c| std::cmp::Reverse(c.0));
         candidates
             .into_iter()
             .map(|(_, h)| h)

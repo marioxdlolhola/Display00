@@ -96,7 +96,13 @@ fn path() -> PathBuf {
 impl Db {
     /// `None` si todavía no existe (primera ejecución).
     pub fn load() -> Option<Self> {
-        let mut db: Self = serde_json::from_str(&std::fs::read_to_string(path()).ok()?).ok()?;
+        let p = path();
+        let text = std::fs::read_to_string(&p).ok()?;
+        let Ok(mut db) = serde_json::from_str::<Self>(&text) else {
+            // Corrupto: se aparta (no se pierde) y se trata como primera ejecución.
+            let _ = std::fs::rename(&p, p.with_extension("json.corrupt"));
+            return None;
+        };
         // Ficheros anteriores sin posiciones por monitor: tomarlas de las disposiciones.
         for profile in db.profiles.values() {
             for (id, p) in profile.iter().filter(|(_, p)| p.enabled) {
@@ -140,7 +146,8 @@ impl Db {
         let physical = physical(monitors);
         let mut profile = BTreeMap::new();
         for (id, m) in &physical {
-            if !m.disabled {
+            // Un monitor recién conectado puede listarse sin modo (0x0): no memorizarlo.
+            if !m.disabled && m.width > 0 && m.height > 0 {
                 self.monitors.insert(id.clone(), MonitorConf::of(m));
                 self.positions
                     .insert(id.clone(), Position { x: m.x, y: m.y });
@@ -192,11 +199,12 @@ pub fn physical(monitors: &[Monitor]) -> Vec<(String, Monitor)> {
                 m.description.clone()
             };
             // Dos monitores idénticos sin nº de serie: se distinguen por el puerto.
-            let dup = list
-                .iter()
-                .filter(|o| o.description == m.description)
-                .count()
-                > 1;
+            let dup = !m.description.is_empty()
+                && list
+                    .iter()
+                    .filter(|o| o.description == m.description)
+                    .count()
+                    > 1;
             let id = if dup {
                 format!("{base} @{}", m.name)
             } else {
@@ -273,7 +281,9 @@ pub fn plan(db: &mut Db, monitors: &[Monitor], previous: Option<&[String]>) -> P
             .map(|(id, m)| {
                 let mut d = m.clone();
                 if let Some(p) = profile.get(id) {
-                    p.conf.apply_to(&mut d);
+                    if p.conf.width > 0 && p.conf.height > 0 {
+                        p.conf.apply_to(&mut d);
+                    }
                     (d.x, d.y, d.disabled) = (p.x, p.y, !p.enabled);
                     d.mirror = p.mirror.as_ref().and_then(|src| {
                         physical
@@ -297,7 +307,7 @@ pub fn plan(db: &mut Db, monitors: &[Monitor], previous: Option<&[String]>) -> P
     let mut new_monitors = Vec::new();
     for (id, m) in &physical {
         let mut d = m.clone();
-        if let Some(conf) = db.monitors.get(id) {
+        if let Some(conf) = db.monitors.get(id).filter(|c| c.width > 0 && c.height > 0) {
             conf.apply_to(&mut d);
         } else {
             if let Some((w, h, hz)) = best_mode(m) {
@@ -556,6 +566,12 @@ impl AutoConfig {
         if self.last.as_ref() == Some(&ids) {
             return Ok(false);
         }
+        if ids.is_empty() {
+            // Sin monitores físicos (p. ej. durante un hotplug): no hay nada que planificar
+            // ni perfil que guardar, pero al volver hay que tratarlo como un cambio.
+            self.last = Some(ids);
+            return Ok(false);
+        }
         let previous = self.last.replace(ids.clone());
 
         let Some(mut db) = Db::load() else {
@@ -580,12 +596,12 @@ impl AutoConfig {
             .iter()
             .cloned()
             .map(|mut d| {
-                if let Some(int) = internal.as_ref().filter(|_| skip_internal) {
-                    if d.mirror.as_deref() == Some(int.name.as_str()) {
-                        d.mirror = None;
-                        (d.x, d.y) = (int.x, int.y);
-                        self.unmirrored.push(d.name.clone());
-                    }
+                if let Some(int) = internal.as_ref().filter(|_| skip_internal)
+                    && d.mirror.as_deref() == Some(int.name.as_str())
+                {
+                    d.mirror = None;
+                    (d.x, d.y) = (int.x, int.y);
+                    self.unmirrored.push(d.name.clone());
                 }
                 d
             })

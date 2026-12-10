@@ -6,8 +6,10 @@
 //! - **Modo tapa**: desactiva la pantalla interna al cerrar la tapa con un externo y
 //!   bloquea la acción de tapa de logind para que nunca suspenda el equipo.
 //!
-//! Escucha los eventos de monitores de Hyprland, lee la tapa en ACPI cada segundo y
-//! recalcula todo cada 5 s como red de seguridad. Sobrevive a reinicios de Hyprland.
+//! Escucha los eventos de monitores de Hyprland, lee la tapa en ACPI cada segundo
+//! (cada 2 s si el modo tapa está apagado) y recalcula todo cada 15 s como red de
+//! seguridad. El modo tapa pide despertar al terminar su periodo de gracia o de espera
+//! antes de bloquear. Sobrevive a reinicios de Hyprland.
 
 use std::process::{Child, Command, Stdio};
 use std::sync::mpsc::{self, RecvTimeoutError};
@@ -21,7 +23,8 @@ use display00_core::profiles::AutoConfig;
 use display00_core::settings::Settings;
 
 const POLL: Duration = Duration::from_secs(1);
-const FULL_CHECK: Duration = Duration::from_secs(5);
+const POLL_IDLE: Duration = Duration::from_secs(2);
+const FULL_CHECK: Duration = Duration::from_secs(15);
 const DEBOUNCE: Duration = Duration::from_millis(300);
 
 enum Msg {
@@ -35,10 +38,10 @@ struct Inhibitor(Option<Child>);
 
 impl Inhibitor {
     fn set(&mut self, on: bool) {
-        if let Some(c) = self.0.as_mut() {
-            if matches!(c.try_wait(), Ok(Some(_))) {
-                self.0 = None; // murió: se vuelve a pedir si hace falta
-            }
+        if let Some(c) = self.0.as_mut()
+            && matches!(c.try_wait(), Ok(Some(_)))
+        {
+            self.0 = None; // murió: se vuelve a pedir si hace falta
         }
         match (on, self.0.is_some()) {
             (true, false) => {
@@ -159,11 +162,22 @@ fn run_session(hypr: Hyprland, inhibitor: &mut Inhibitor) {
     let mut last_full = Instant::now();
 
     loop {
-        match rx.recv_timeout(POLL) {
+        let poll = if Settings::load().lid_mode {
+            POLL
+        } else {
+            POLL_IDLE
+        };
+        let wait = d.clamshell.next_wake().map_or(poll, |t| {
+            t.saturating_duration_since(Instant::now()).min(poll)
+        });
+        match rx.recv_timeout(wait) {
             Ok(Msg::Event) => {
                 // Los docks y adaptadores generan ráfagas de eventos: agrupar.
+                d.clamshell.note_outputs_event();
                 thread::sleep(DEBOUNCE);
-                while let Ok(Msg::Event) = rx.try_recv() {}
+                while let Ok(Msg::Event) = rx.try_recv() {
+                    d.clamshell.note_outputs_event();
+                }
                 d.step(inhibitor);
                 last_full = Instant::now();
             }
@@ -172,7 +186,11 @@ fn run_session(hypr: Hyprland, inhibitor: &mut Inhibitor) {
                 return;
             }
             Err(RecvTimeoutError::Timeout) => {
-                if lid::state() != d.clamshell.last_lid() || last_full.elapsed() >= FULL_CHECK {
+                let wake_due = d.clamshell.next_wake().is_some_and(|t| t <= Instant::now());
+                if wake_due
+                    || lid::state() != d.clamshell.last_lid()
+                    || last_full.elapsed() >= FULL_CHECK
+                {
                     d.step(inhibitor);
                     last_full = Instant::now();
                 }

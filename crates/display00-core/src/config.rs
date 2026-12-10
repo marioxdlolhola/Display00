@@ -167,10 +167,11 @@ fn lua_blocks(src: &str) -> Vec<(String, String)> {
     out
 }
 
+/// Regla leída de un `monitors.lua`: (output, configuración, posición).
+pub type ParsedRule = (String, crate::profiles::MonitorConf, Option<(i32, i32)>);
+
 /// Lee las reglas de monitor de un `monitors.lua` (para importarlas la primera vez).
-pub fn parse_lua_rules(
-    src: &str,
-) -> Vec<(String, crate::profiles::MonitorConf, Option<(i32, i32)>)> {
+pub fn parse_lua_rules(src: &str) -> Vec<ParsedRule> {
     fn field<'a>(block: &'a str, name: &str) -> Option<&'a str> {
         block.lines().find_map(|l| {
             let (k, v) = l.split_once('=')?;

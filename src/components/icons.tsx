@@ -65,3 +65,24 @@ export const IconAuto = () => (
     <path d="M12 3a9 9 0 0 1 0 18Z" fill="currentColor" stroke="none" />
   </svg>
 );
+
+export const IconArrange = () => (
+  <svg {...base}>
+    <rect x="3" y="5" width="8" height="14" rx="1.5" />
+    <rect x="13" y="5" width="8" height="14" rx="1.5" />
+  </svg>
+);
+
+export const IconUndo = () => (
+  <svg {...base}>
+    <path d="M9 14 4 9l5-5" />
+    <path d="M4 9h10.5a5.5 5.5 0 0 1 0 11H11" />
+  </svg>
+);
+
+export const IconKeyboard = () => (
+  <svg {...base}>
+    <rect x="2" y="6" width="20" height="12" rx="2" />
+    <path d="M6 10h.01M10 10h.01M14 10h.01M18 10h.01M7 14h10" />
+  </svg>
+);

@@ -15,6 +15,9 @@ Gestor de pantallas para **Hyprland**, ligero y 100 % local. Backend en **Rust**
 - **Tema claro y oscuro** (o "Sistema", que sigue al escritorio), desde Ajustes o el botón de la barra superior.
 - **Imán al colocar pantallas**: se enganchan a bordes, alineaciones y centros (con guías), y al soltar nunca quedan sueltas ni solapadas. Con **Ctrl** se mueven libremente.
 - **Colores intactos por HDMI**: los modos "de televisión" (60 o 120 Hz exactos) hacen que la gráfica envíe rango de color limitado y el negro se vea gris. Display00 usa siempre el modo equivalente de PC (119,98 Hz) o, si no existe, un modeline CVT con borrado reducido.
+- **Teclado**: flechas para mover la pantalla seleccionada (Mayús = 100 px), Ctrl+S / Ctrl+Intro aplica, Ctrl+Z deshace, Esc descarta. Botón **Organizar** para colocar las pantallas en fila sin huecos.
+- **Escalas válidas**: solo se ofrecen las que Hyprland acepta para el modo actual, con la resolución resultante.
+- **Tapa sin parpadeos**: al desconectar y reconectar el monitor externo con la tapa cerrada, se espera 3 s antes de encender la pantalla del portátil, y el bloqueo solo se lanza con las pantallas estables y si no hay ya uno activo.
 - **Tiempo real**: la app refleja al instante los cambios de monitores y de la tapa, sin perder lo que estés editando.
 - **Modo tapa** (en la pantalla interna): al cerrar la tapa con un monitor HDMI/DisplayPort activo, ese pasa a ser el único. Si se apaga el externo con la tapa cerrada, el equipo sigue encendido y todo se recupera al encender un monitor o abrir la tapa. Lo gestiona el daemon `display00d`.
 - **Aplicar cambios** en caliente con confirmación al estilo Windows: si no se confirma en 15 s se revierte solo (la cuenta atrás corre en el backend, funciona aunque te quedes sin imagen).

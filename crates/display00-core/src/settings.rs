@@ -4,6 +4,13 @@
 
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
+use std::sync::Mutex;
+use std::time::SystemTime;
+
+type Stamp = Option<(SystemTime, u64)>;
+
+/// Última versión leída, con la marca (mtime, tamaño) del fichero del que salió.
+static CACHE: Mutex<Option<(Stamp, Settings)>> = Mutex::new(None);
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
@@ -44,17 +51,38 @@ impl Settings {
         self.lid_mode || self.auto_configure
     }
 
+    /// Lee los ajustes. Solo se vuelve a leer y parsear el fichero si ha cambiado
+    /// (mtime/tamaño). Si está corrupto o a medio escribir, se conserva el último valor
+    /// bueno (así un fichero roto no desactiva funciones por sorpresa).
     pub fn load() -> Self {
-        std::fs::read_to_string(path())
+        let p = path();
+        let stamp: Stamp = std::fs::metadata(&p)
             .ok()
-            .and_then(|s| serde_json::from_str(&s).ok())
-            .unwrap_or_default()
+            .and_then(|m| Some((m.modified().ok()?, m.len())));
+        let mut cache = CACHE.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some((s, v)) = cache.as_ref()
+            && *s == stamp
+        {
+            return v.clone();
+        }
+        let parsed: Option<Self> = std::fs::read_to_string(&p)
+            .ok()
+            .and_then(|s| serde_json::from_str(&s).ok());
+        let value = match (parsed, stamp) {
+            (Some(v), _) => v,
+            (None, Some(_)) => cache.as_ref().map(|(_, v)| v.clone()).unwrap_or_default(),
+            (None, None) => Self::default(),
+        };
+        *cache = Some((stamp, value.clone()));
+        value
     }
 
     pub fn save(&self) -> Result<(), String> {
         let p = path();
         std::fs::create_dir_all(p.parent().unwrap()).map_err(|e| e.to_string())?;
         let json = serde_json::to_string_pretty(self).map_err(|e| e.to_string())?;
-        std::fs::write(p, json).map_err(|e| e.to_string())
+        let tmp = p.with_extension("json.new");
+        std::fs::write(&tmp, json).map_err(|e| e.to_string())?;
+        std::fs::rename(tmp, p).map_err(|e| e.to_string())
     }
 }

@@ -34,7 +34,11 @@ async fn get_monitors() -> Result<Vec<Monitor>, String> {
 
 /// Monitores reales (sin salidas virtuales), que son los que muestra la app.
 pub(crate) fn physical_monitors() -> Result<Vec<Monitor>, String> {
-    Ok(Hyprland::discover()?
+    physical_monitors_of(&Hyprland::discover()?)
+}
+
+pub(crate) fn physical_monitors_of(hypr: &Hyprland) -> Result<Vec<Monitor>, String> {
+    Ok(hypr
         .monitors()?
         .into_iter()
         .filter(|m| !m.is_virtual())
@@ -203,7 +207,8 @@ async fn apply_monitors(
     monitors: Vec<Monitor>,
 ) -> Result<ApplyStarted, String> {
     let hypr = Hyprland::discover()?;
-    let previous = hypr.monitors()?;
+    // Sin salidas virtuales (no son reales y no hay que reescribirlas al revertir).
+    let previous = physical_monitors_of(&hypr)?;
     config::apply(&hypr, &monitors)?;
 
     let id = {

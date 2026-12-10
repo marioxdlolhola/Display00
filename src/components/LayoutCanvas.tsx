@@ -5,6 +5,9 @@ import { friendlyName } from "./MonitorPanel";
 
 interface Props {
   monitors: Monitor[];
+  loaded: boolean;
+  fitKey: number;
+  onRetry: () => void;
   selected: number | null;
   onSelect: (id: number) => void;
   onMove: (id: number, x: number, y: number) => void;
@@ -13,8 +16,9 @@ interface Props {
 /** Distancia de enganche en píxeles de PANTALLA (independiente del zoom del lienzo). */
 const SNAP_PX = 24;
 const PADDING = 48;
+const ROT = ["", "↻ 90°", "↻ 180°", "↻ 270°"];
 
-export function LayoutCanvas({ monitors, selected, onSelect, onMove }: Props) {
+export function LayoutCanvas({ monitors, loaded, fitKey, onRetry, selected, onSelect, onMove }: Props) {
   const ref = useRef<HTMLDivElement>(null);
   const [box, setBox] = useState({ w: 800, h: 500 });
   const drag = useRef<{ id: number; dx: number; dy: number } | null>(null);
@@ -31,6 +35,13 @@ export function LayoutCanvas({ monitors, selected, onSelect, onMove }: Props) {
     return () => ro.disconnect();
   }, []);
 
+  const sizeSig = monitors
+    .map((m) => {
+      const { w, h } = logicalSize(m);
+      return `${m.id}:${w}x${h}`;
+    })
+    .join();
+
   // Encuadre: calcula escala y desplazamiento para que todo quepa en el lienzo.
   const view = useMemo(() => {
     const rects = monitors.map((m) => ({ m, ...logicalSize(m) }));
@@ -46,10 +57,10 @@ export function LayoutCanvas({ monitors, selected, onSelect, onMove }: Props) {
     const ox = (box.w - (maxX - minX) * k) / 2 - minX * k;
     const oy = (box.h - (maxY - minY) * k) / 2 - minY * k;
     return { k, ox, oy };
-    // El encuadre solo se recalcula al cambiar el tamaño o el número de monitores,
-    // para que la vista no "salte" mientras se arrastra.
+    // El encuadre solo se recalcula al cambiar el tamaño de la ventana, de las pantallas
+    // o `fitKey` (organizar, recargar), para que la vista no "salte" mientras se arrastra.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [box, monitors.length]);
+  }, [box, sizeSig, fitKey]);
 
   const rectOf = (m: Monitor, x = m.x, y = m.y): Rect => {
     const { w, h } = logicalSize(m);
@@ -57,7 +68,7 @@ export function LayoutCanvas({ monitors, selected, onSelect, onMove }: Props) {
   };
   // Referencias para el imán: todas las demás pantallas salvo los espejos.
   const othersOf = (id: number) =>
-    monitors.filter((o) => o.id !== id && !o.mirror).map((o) => rectOf(o));
+    monitors.filter((o) => o.id !== id && !o.mirror && !o.disabled).map((o) => rectOf(o));
 
   const endDrag = (ctrl: boolean) => {
     const d = drag.current;
@@ -107,15 +118,22 @@ export function LayoutCanvas({ monitors, selected, onSelect, onMove }: Props) {
     >
       <div className="canvas-grid" />
       {monitors.length === 0 ? (
-        <p className="canvas-empty">No se detecta ninguna pantalla</p>
+        <div className="canvas-empty">
+          <p>{loaded ? "No se detecta ninguna pantalla" : "Leyendo pantallas…"}</p>
+          {loaded && (
+            <button onClick={onRetry} style={{ pointerEvents: "auto" }}>
+              Volver a buscar
+            </button>
+          )}
+        </div>
       ) : (
         <p className="canvas-hint">
           {free ? (
             <>Movimiento libre</>
           ) : (
             <>
-              Arrastra para colocar · se enganchan solas · mantén <kbd>Ctrl</kbd> para moverlas
-              libremente
+              Arrastra para colocar · se enganchan solas · <kbd>Ctrl</kbd> para mover libremente ·
+              flechas para ajustar
             </>
           )}
         </p>
@@ -154,10 +172,15 @@ export function LayoutCanvas({ monitors, selected, onSelect, onMove }: Props) {
               width: w * view.k,
               height: h * view.k,
             }}
+            tabIndex={0}
+            role="button"
+            aria-pressed={m.id === selected}
+            aria-label={`${friendlyName(m)}, ${m.name}${m.disabled ? ", desactivada" : ""}`}
+            onFocus={() => onSelect(m.id)}
             onPointerDown={(e) => {
               e.currentTarget.parentElement!.setPointerCapture(e.pointerId);
               onSelect(m.id);
-              if (source) return; // los espejos no se arrastran
+              if (source || m.disabled) return; // espejos y desactivadas no se arrastran
               const p = toLayout(e);
               drag.current = { id: m.id, dx: p.x - m.x, dy: p.y - m.y };
             }}
@@ -170,7 +193,10 @@ export function LayoutCanvas({ monitors, selected, onSelect, onMove }: Props) {
                   ? `Duplica ${friendlyName(source)}`
                   : `${m.width}×${m.height} · ${Math.round(m.refreshRate)} Hz`}
             </span>
-            <span className="monitor-port">{m.name}</span>
+            <span className="monitor-port">
+              {m.name}
+              {m.transform % 4 !== 0 && <i className="monitor-rot">{ROT[m.transform % 4]}</i>}
+            </span>
             <span className="monitor-pos">
               {m.x}, {m.y}
             </span>
