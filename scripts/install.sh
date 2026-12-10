@@ -1,19 +1,24 @@
 #!/usr/bin/env bash
 # Display00 source installer.
-#   ./scripts/install.sh [--system] [--yes] [--no-deps] [--uninstall]
+#   ./scripts/install.sh [--system] [--yes] [--no-deps] [--uninstall] [--appimage PATH]
 # Default prefix: ~/.local ; --system: /usr/local (uses sudo).
+# --appimage PATH installs that AppImage as the 'display00' command (+ desktop file and icon).
 # Inside the release tarball (prebuilt display00/display00d next to this script) nothing
 # is built: the binaries are just installed.
 set -euo pipefail
 
-YES=0 SYSTEM=0 UNINSTALL=0 DEPS=1
-for a in "$@"; do
+YES=0 SYSTEM=0 UNINSTALL=0 DEPS=1 APPIMAGE_SRC=""
+while (($#)); do
+  a="$1"; shift
   case "$a" in
+    --appimage)
+      (($#)) || { echo "--appimage needs a PATH" >&2; exit 2; }
+      APPIMAGE_SRC="$1"; shift ;;
     -y|--yes) YES=1 ;;
     --system) SYSTEM=1 ;;
     --uninstall) UNINSTALL=1 ;;
     --no-deps) DEPS=0 ;;
-    -h|--help) sed -n '2,4p' "$0"; exit 0 ;;
+    -h|--help) sed -n '2,5p' "$0"; exit 0 ;;
     *) echo "Unknown option: $a" >&2; exit 2 ;;
   esac
 done
@@ -141,7 +146,7 @@ ensure_node() {
   have pnpm || { echo "pnpm could not be installed." >&2; exit 1; }
 }
 
-if ((!PREBUILT)); then
+if ((!PREBUILT)) && [[ -z $APPIMAGE_SRC ]]; then
   ((DEPS)) && install_deps
   export PATH="$HOME/.cargo/bin:$HOME/.local/bin:$PATH"
   ensure_rust
@@ -152,6 +157,27 @@ if ((!PREBUILT)); then
   pnpm install --frozen-lockfile
   pnpm tauri build --no-bundle
   cargo build --release -p display00d
+fi
+
+warn_path() {
+  case ":$PATH:" in *":$PREFIX/bin:"*) return 0 ;; esac
+  say "WARNING: $PREFIX/bin is not in your PATH, so 'display00' won't be found. Add it:"
+  echo "  bash/zsh (~/.bashrc, ~/.zshrc):  export PATH=\"$PREFIX/bin:\$PATH\""
+  echo "  fish:                            fish_add_path $PREFIX/bin"
+}
+
+if [[ -n $APPIMAGE_SRC ]]; then
+  [[ -f $APPIMAGE_SRC ]] || { echo "AppImage not found: $APPIMAGE_SRC" >&2; exit 1; }
+  say "Installing AppImage to $PREFIX"
+  $SUDO install -Dm755 "$APPIMAGE_SRC" "$PREFIX/bin/display00"
+  $SUDO install -Dm644 "$DESKTOP_SRC" "$PREFIX/share/applications/display00.desktop"
+  $SUDO install -Dm644 "$SVG_SRC" "$PREFIX/share/icons/hicolor/scalable/apps/display00.svg"
+  $SUDO install -Dm644 "$ICON_DIR/icon.png" "$PREFIX/share/icons/hicolor/512x512/apps/display00.png"
+  have gtk-update-icon-cache && $SUDO gtk-update-icon-cache -qtf "$PREFIX/share/icons/hicolor" 2>/dev/null || true
+  have update-desktop-database && $SUDO update-desktop-database -q "$PREFIX/share/applications" 2>/dev/null || true
+  say "Installed. Launch 'display00'."
+  warn_path
+  exit 0
 fi
 
 say "Installing to $PREFIX"
@@ -173,4 +199,5 @@ have gtk-update-icon-cache && $SUDO gtk-update-icon-cache -qtf "$PREFIX/share/ic
 have update-desktop-database && $SUDO update-desktop-database -q "$PREFIX/share/applications" 2>/dev/null || true
 have systemctl && systemctl --user daemon-reload 2>/dev/null || true
 
-say "Installed. Launch 'display00' (make sure $PREFIX/bin is in PATH)."
+say "Installed. Launch 'display00'."
+warn_path

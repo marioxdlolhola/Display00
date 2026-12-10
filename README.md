@@ -75,14 +75,14 @@ Descarga desde la [última release](https://github.com/marioxdlolhola/Display00/
 
 ```sh
 # Debian / Ubuntu / Mint / Pop!_OS / Kali
-wget https://github.com/marioxdlolhola/Display00/releases/latest/download/Display00_0.2.0_amd64.deb
-sudo apt install ./Display00_0.2.0_amd64.deb
+wget https://github.com/marioxdlolhola/Display00/releases/latest/download/Display00_0.2.1_amd64.deb
+sudo apt install ./Display00_0.2.1_amd64.deb
 
 # Fedora
-sudo dnf install https://github.com/marioxdlolhola/Display00/releases/latest/download/Display00-0.2.0-1.x86_64.rpm
+sudo dnf install https://github.com/marioxdlolhola/Display00/releases/latest/download/Display00-0.2.1-1.x86_64.rpm
 
 # openSUSE
-sudo zypper install --allow-unsigned-rpm https://github.com/marioxdlolhola/Display00/releases/latest/download/Display00-0.2.0-1.x86_64.rpm
+sudo zypper install --allow-unsigned-rpm https://github.com/marioxdlolhola/Display00/releases/latest/download/Display00-0.2.1-1.x86_64.rpm
 
 # Arch (garantizado, desde el repositorio)
 git clone https://github.com/marioxdlolhola/Display00 && cd Display00/packaging/arch && makepkg -si
@@ -91,11 +91,23 @@ git clone https://github.com/marioxdlolhola/Display00 && cd Display00/packaging/
 nix run github:marioxdlolhola/Display00
 
 # Cualquier distro
-wget https://github.com/marioxdlolhola/Display00/releases/latest/download/Display00_0.2.0_amd64.AppImage
-chmod +x Display00_0.2.0_amd64.AppImage && ./Display00_0.2.0_amd64.AppImage
+wget https://github.com/marioxdlolhola/Display00/releases/latest/download/Display00_0.2.1_amd64.AppImage
+chmod +x Display00_0.2.1_amd64.AppImage && ./Display00_0.2.1_amd64.AppImage
 ```
 
-> Si hay una versión posterior a 0.2.0, cambia el número en el nombre del archivo (consulta la página de la release).
+> Si hay una versión posterior a 0.2.1, cambia el número en el nombre del archivo (consulta la página de la release).
+
+## Abrir Display00
+
+Escribe `display00` en una terminal: la app se abre **desatachada** (la terminal queda libre y no ves el ruido de logs de WebKit). Opciones:
+
+| Opción | Efecto |
+|---|---|
+| `-f`, `--foreground` | se queda en primer plano y muestra los logs (útil para depurar) |
+| `-V`, `--version` | muestra la versión |
+| `-h`, `--help` | ayuda |
+
+Si aparece `display00: command not found`, mira [la solución](docs/TROUBLESHOOTING.md#display00-command-not-found).
 
 ## Primeros pasos
 

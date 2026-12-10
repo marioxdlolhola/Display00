@@ -47,6 +47,20 @@ Causas habituales:
 - El bloqueo solo se lanza si no hay ya un bloqueador en marcha, y cuando las salidas llevan 1,5 s estables.
 - Prueba el comando a mano en una terminal.
 
+## `display00: command not found`
+
+El comando no está en tu `PATH`. Es típico tras `install.sh` o una instalación manual en `~/.local/bin`. Añádelo:
+
+```sh
+# bash / zsh: añade a ~/.bashrc o ~/.zshrc
+export PATH="$HOME/.local/bin:$PATH"
+
+# fish
+fish_add_path ~/.local/bin
+```
+
+Abre una terminal nueva (o recarga el archivo con `source`). Con `.deb`, `.rpm` o AUR el comando es `/usr/bin/display00` y no hace falta nada.
+
 ## Ventana en blanco o errores gráficos (NVIDIA / WebKit)
 
 Display00 ya establece `WEBKIT_DISABLE_DMABUF_RENDERER=1`. Si la ventana sigue en blanco, desactiva también el modo de composición:
@@ -62,11 +76,11 @@ Para hacerlo permanente, copia `/usr/share/applications/display00.desktop` a `~/
 - Error de FUSE (`dlopen(): error loading libfuse.so.2`): instala FUSE 2 (`libfuse2` en Debian/Ubuntu, `fuse2` en Arch, `fuse` en Fedora), o ejecuta:
 
   ```sh
-  ./Display00_0.2.0_amd64.AppImage --appimage-extract-and-run
+  ./Display00_0.2.1_amd64.AppImage --appimage-extract-and-run
   ```
 
 - Comprueba el permiso de ejecución: `chmod +x Display00_*.AppImage`.
-- Falta `webkit2gtk-4.1`/GTK 3 u otra librería del sistema: lanza desde terminal para ver el error.
+- Falta `webkit2gtk-4.1`/GTK 3 u otra librería del sistema: lanza `display00 --foreground` desde una terminal para ver el error.
 
 ## El servicio no arranca (sin systemd)
 
@@ -97,4 +111,4 @@ Abre una incidencia en <https://github.com/marioxdlolhola/Display00/issues> con:
 - Salida de `systemctl --user status display00d` y `systemd-inhibit --list`.
 - Salida de `hyprctl monitors all -j` (puede contener números de serie de tus monitores; edítalos si te preocupa).
 - Contenido de `~/.config/display00/settings.json` y de `~/.config/hypr/monitors.lua` / `monitors.conf`.
-- Si es un fallo de la interfaz, la salida de ejecutar `display00` desde una terminal.
+- Si es un fallo de la interfaz, la salida de `display00 --foreground` (`-f`) en una terminal: por defecto la app se abre desatachada y no muestra logs.

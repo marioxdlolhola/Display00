@@ -1,5 +1,9 @@
 # Guía de uso
 
+## Abrir la app
+
+Desde el menú de aplicaciones o con `display00` en una terminal (se abre desatachada y la terminal queda libre). Opciones: `--foreground`/`-f` (se queda en primer plano y muestra los logs, útil para depurar), `--version`/`-V` y `--help`/`-h`.
+
 ## Pantalla principal
 
 - **Lienzo**: muestra los monitores a escala. Arrastra una pantalla para moverla.
