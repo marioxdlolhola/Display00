@@ -60,6 +60,9 @@ pub struct Placement {
     pub x: i32,
     pub y: i32,
     pub enabled: bool,
+    /// Pantalla que duplica (identificador EDID del origen), si es un espejo.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mirror: Option<String>,
     #[serde(flatten)]
     pub conf: MonitorConf,
 }
@@ -153,6 +156,13 @@ impl Db {
                     x: m.x,
                     y: m.y,
                     enabled: !m.disabled,
+                    // Se guarda el origen por EDID: el conector puede cambiar.
+                    mirror: m.mirror.as_ref().and_then(|src| {
+                        physical
+                            .iter()
+                            .find(|(_, o)| &o.name == src)
+                            .map(|(id, _)| id.clone())
+                    }),
                     conf,
                 },
             );
@@ -265,6 +275,12 @@ pub fn plan(db: &mut Db, monitors: &[Monitor], previous: Option<&[String]>) -> P
                 if let Some(p) = profile.get(id) {
                     p.conf.apply_to(&mut d);
                     (d.x, d.y, d.disabled) = (p.x, p.y, !p.enabled);
+                    d.mirror = p.mirror.as_ref().and_then(|src| {
+                        physical
+                            .iter()
+                            .find(|(i, _)| i == src)
+                            .map(|(_, o)| o.name.clone())
+                    });
                 }
                 d
             })
@@ -352,7 +368,8 @@ pub fn same(a: &Monitor, b: &Monitor) -> bool {
                 && a.y == b.y
                 && (a.scale - b.scale).abs() < 0.01
                 && a.transform == b.transform
-                && a.vrr == b.vrr))
+                && a.vrr == b.vrr
+                && a.mirror == b.mirror))
 }
 
 #[cfg(test)]
@@ -480,6 +497,23 @@ mod tests {
     }
 
     #[test]
+    fn el_espejo_se_guarda_por_edid_y_se_restaura_con_el_conector_actual() {
+        let mut db = Db::default();
+        let mut ext = mon("HDMI-A-1", "Ext", 1920, 1080, 60.0, 0, FAST);
+        ext.mirror = Some("eDP-1".into());
+        db.remember(&[laptop(0), ext.clone()]);
+        assert_eq!(
+            db.profiles["Ext + Lenovo"]["Ext"].mirror.as_deref(),
+            Some("Lenovo")
+        );
+        // Mismo monitor, ahora en otro puerto y sin espejo: el perfil lo restaura.
+        let mut moved = ext;
+        (moved.name, moved.mirror) = ("DP-1".into(), None);
+        let plan = plan(&mut db, &[laptop(0), moved], None);
+        assert_eq!(plan.desired[1].mirror.as_deref(), Some("eDP-1"));
+    }
+
+    #[test]
     fn identicos_sin_serie_se_distinguen_por_puerto() {
         let a = mon("DP-1", "Same", 1920, 1080, 60.0, 0, &[]);
         let b = mon("DP-2", "Same", 1920, 1080, 60.0, 1920, &[]);
@@ -499,9 +533,16 @@ mod tests {
 #[derive(Default)]
 pub struct AutoConfig {
     last: Option<Vec<String>>,
+    unmirrored: Vec<String>,
 }
 
 impl AutoConfig {
+    /// Espejos de la pantalla interna que no se han podido aplicar con la tapa cerrada
+    /// (el modo tapa los volverá a duplicar al abrirla).
+    pub fn take_unmirrored(&mut self) -> Vec<String> {
+        std::mem::take(&mut self.unmirrored)
+    }
+
     /// `skip_internal`: no tocar la pantalla interna (la gestiona el modo tapa).
     pub fn tick(
         &mut self,
@@ -527,8 +568,29 @@ impl AutoConfig {
         for id in &plan.new_monitors {
             clamshell::log(&format!("monitor nuevo: {id}"));
         }
-        let to_apply: Vec<Monitor> = plan
+        // Con la tapa cerrada (modo tapa), un espejo de la pantalla interna no puede
+        // aplicarse: se deja como pantalla normal en su lugar y el modo tapa lo volverá a
+        // duplicar al abrir la tapa.
+        let internal = monitors
+            .iter()
+            .find(|m| m.is_internal())
+            .map(clamshell::effective);
+        let desired: Vec<Monitor> = plan
             .desired
+            .iter()
+            .cloned()
+            .map(|mut d| {
+                if let Some(int) = internal.as_ref().filter(|_| skip_internal) {
+                    if d.mirror.as_deref() == Some(int.name.as_str()) {
+                        d.mirror = None;
+                        (d.x, d.y) = (int.x, int.y);
+                        self.unmirrored.push(d.name.clone());
+                    }
+                }
+                d
+            })
+            .collect();
+        let to_apply: Vec<Monitor> = desired
             .iter()
             .zip(monitors.iter().filter(|m| !m.is_virtual()))
             .filter(|(d, actual)| !same(d, actual))

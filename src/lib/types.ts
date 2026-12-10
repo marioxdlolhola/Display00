@@ -18,6 +18,8 @@ export interface Monitor {
   vrr: boolean;
   availableModes: string[];
   mirrorOf: string;
+  /** Pantalla que duplica (conector), o null si extiende el escritorio. */
+  mirror: string | null;
 }
 
 export interface LidStatus {

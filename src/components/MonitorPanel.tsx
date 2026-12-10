@@ -4,6 +4,7 @@ import { LidCard } from "./LidCard";
 
 interface Props {
   monitor: Monitor;
+  monitors: Monitor[];
   onChange: (patch: Partial<Monitor>) => void;
 }
 
@@ -74,7 +75,69 @@ function Switch({
   );
 }
 
-export function MonitorPanel({ monitor: m, onChange }: Props) {
+/** Selector Extender / Duplicar. Solo en pantallas externas: duplicar la del portátil
+ *  dejaría el sistema sin una pantalla propia que controlar. */
+function DisplayMode({ m, monitors, onChange }: { m: Monitor } & Omit<Props, "monitor">) {
+  // Orígenes válidos: otras pantallas activas que no son a su vez un espejo.
+  const sources = monitors
+    .filter((o) => o.name !== m.name && !o.disabled && !o.mirror)
+    .sort((a, b) => Number(isInternal(b)) - Number(isInternal(a)));
+  const mirroredBy = monitors.filter((o) => o.mirror === m.name);
+  const canMirror = sources.length > 0 && mirroredBy.length === 0;
+  const source = monitors.find((o) => o.name === m.mirror);
+
+  return (
+    <Section title="Modo de visualización">
+      <div className="segmented" role="radiogroup">
+        <button
+          type="button"
+          role="radio"
+          aria-checked={!m.mirror}
+          className={!m.mirror ? "active" : ""}
+          onClick={() => onChange({ mirror: null })}
+        >
+          Extender
+        </button>
+        <button
+          type="button"
+          role="radio"
+          aria-checked={!!m.mirror}
+          className={m.mirror ? "active" : ""}
+          disabled={!canMirror && !m.mirror}
+          onClick={() => !m.mirror && onChange({ mirror: sources[0]?.name ?? null })}
+        >
+          Duplicar
+        </button>
+      </div>
+
+      {m.mirror ? (
+        <div className="field">
+          <span>Mostrar lo mismo que</span>
+          <select value={m.mirror} onChange={(e) => onChange({ mirror: e.target.value })}>
+            {source && !sources.includes(source) && (
+              <option value={source.name}>{friendlyName(source)} ({source.name})</option>
+            )}
+            {sources.map((o) => (
+              <option key={o.name} value={o.name}>
+                {friendlyName(o)} ({o.name})
+              </option>
+            ))}
+          </select>
+        </div>
+      ) : (
+        <p className="hint">
+          {mirroredBy.length > 0
+            ? `No se puede duplicar: ${mirroredBy.map(friendlyName).join(", ")} ya duplica esta pantalla.`
+            : sources.length === 0
+              ? "No hay otra pantalla activa que duplicar."
+              : "Esta pantalla amplía el escritorio. Elige Duplicar para que muestre lo mismo que otra."}
+        </p>
+      )}
+    </Section>
+  );
+}
+
+export function MonitorPanel({ monitor: m, monitors, onChange }: Props) {
   const modes = parseModes(m.availableModes);
   if (!modes.some((md) => md.width === m.width && md.height === m.height)) {
     modes.unshift({ width: m.width, height: m.height, refreshRate: m.refreshRate });
@@ -129,6 +192,8 @@ export function MonitorPanel({ monitor: m, onChange }: Props) {
       />
 
       <fieldset className="panel-body" disabled={m.disabled}>
+        {!isInternal(m) && <DisplayMode m={m} monitors={monitors} onChange={onChange} />}
+
         <Section title="Imagen">
           <div className="field">
             <span>Resolución</span>
@@ -191,7 +256,12 @@ export function MonitorPanel({ monitor: m, onChange }: Props) {
         </Section>
 
         <Section title="Posición">
-          <div className="row">
+          {m.mirror && (
+            <p className="hint">
+              Al duplicar, la pantalla ocupa la posición de la que copia.
+            </p>
+          )}
+          <fieldset className="row plain" disabled={!!m.mirror}>
             <div className="field">
               <span>X</span>
               <input type="number" value={m.x} onChange={(e) => onChange({ x: +e.target.value })} />
@@ -200,7 +270,7 @@ export function MonitorPanel({ monitor: m, onChange }: Props) {
               <span>Y</span>
               <input type="number" value={m.y} onChange={(e) => onChange({ y: +e.target.value })} />
             </div>
-          </div>
+          </fieldset>
           <p className="hint">También puedes arrastrar la pantalla en el lienzo.</p>
         </Section>
       </fieldset>

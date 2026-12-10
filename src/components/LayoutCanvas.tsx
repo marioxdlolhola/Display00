@@ -55,7 +55,7 @@ export function LayoutCanvas({ monitors, selected, onSelect, onMove }: Props) {
     let bestX = SNAP;
     let bestY = SNAP;
     for (const o of monitors) {
-      if (o.id === id || o.disabled) continue;
+      if (o.id === id || o.disabled || o.mirror) continue;
       const os = logicalSize(o);
       const xs = [o.x - w, o.x + os.w, o.x, o.x + os.w - w];
       const ys = [o.y - h, o.y + os.h, o.y, o.y + os.h - h];
@@ -96,7 +96,11 @@ export function LayoutCanvas({ monitors, selected, onSelect, onMove }: Props) {
         </p>
       )}
       {monitors.map((m) => {
-        const { w, h } = logicalSize(m);
+        // Un espejo se dibuja sobre su origen, desplazado, y no se puede arrastrar.
+        const source = m.mirror ? monitors.find((o) => o.name === m.mirror) : undefined;
+        const base = source ?? m;
+        const { w, h } = logicalSize(base);
+        const offset = source ? 14 : 0;
         return (
           <div
             key={m.id}
@@ -105,18 +109,20 @@ export function LayoutCanvas({ monitors, selected, onSelect, onMove }: Props) {
               m.id === selected && "selected",
               m.disabled && "disabled",
               m.focused && "focused",
+              source && "mirror",
             ]
               .filter(Boolean)
               .join(" ")}
             style={{
-              left: view.ox + m.x * view.k,
-              top: view.oy + m.y * view.k,
+              left: view.ox + base.x * view.k + offset,
+              top: view.oy + base.y * view.k + offset,
               width: w * view.k,
               height: h * view.k,
             }}
             onPointerDown={(e) => {
               e.currentTarget.parentElement!.setPointerCapture(e.pointerId);
               onSelect(m.id);
+              if (source) return; // los espejos no se arrastran
               const p = toLayout(e);
               drag.current = { id: m.id, dx: p.x - m.x, dy: p.y - m.y };
             }}
@@ -125,7 +131,9 @@ export function LayoutCanvas({ monitors, selected, onSelect, onMove }: Props) {
             <span className="monitor-info">
               {m.disabled
                 ? "Desactivada"
-                : `${m.width}×${m.height} · ${Math.round(m.refreshRate)} Hz`}
+                : source
+                  ? `Duplica ${friendlyName(source)}`
+                  : `${m.width}×${m.height} · ${Math.round(m.refreshRate)} Hz`}
             </span>
             <span className="monitor-port">{m.name}</span>
             <span className="monitor-pos">

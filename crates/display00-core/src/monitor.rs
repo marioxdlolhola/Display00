@@ -34,6 +34,10 @@ pub struct Monitor {
     pub available_modes: Vec<String>,
     #[serde(default)]
     pub mirror_of: String,
+    /// Pantalla que duplica (nombre del conector, p. ej. `eDP-1`). Hyprland informa del
+    /// origen por id en `mirrorOf`; `ipc` lo traduce a nombre.
+    #[serde(default)]
+    pub mirror: Option<String>,
 }
 
 fn yes() -> bool {

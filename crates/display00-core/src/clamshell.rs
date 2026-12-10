@@ -20,6 +20,7 @@ use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
 
+use crate::config;
 use crate::ipc::Hyprland;
 use crate::lid::{self, Lid};
 use crate::monitor::Monitor;
@@ -77,6 +78,9 @@ impl SavedOutput {
 struct State {
     disabled_by_us: bool,
     dpms_off_by_us: bool,
+    /// Pantallas que duplicaban la interna y dejamos de duplicar al cerrar la tapa.
+    #[serde(default)]
+    unmirrored: Vec<String>,
     saved: Option<SavedOutput>,
 }
 
@@ -147,7 +151,23 @@ impl Clamshell {
         Ok(())
     }
 
-    fn disable_internal(&mut self, m: &Monitor) -> Result<(), String> {
+    fn disable_internal(&mut self, m: &Monitor, monitors: &[Monitor]) -> Result<(), String> {
+        // Las pantallas que duplican la interna se quedarían sin imagen: pasan a ser
+        // pantallas normales en su lugar, y se recuerdan para volver a duplicar al abrir.
+        for ext in monitors
+            .iter()
+            .filter(|e| !e.disabled && e.mirror.as_deref() == Some(m.name.as_str()))
+        {
+            log(&format!(
+                "{} deja de duplicar {} mientras la tapa esté cerrada",
+                ext.name, m.name
+            ));
+            let mut e = ext.clone();
+            e.mirror = None;
+            (e.x, e.y) = (m.x, m.y);
+            config::apply_partial(&self.hypr, &[e])?;
+            self.note_unmirrored(&ext.name);
+        }
         log(&format!(
             "desactivando {} (tapa cerrada con monitor externo)",
             m.name
@@ -161,11 +181,40 @@ impl Clamshell {
         Ok(())
     }
 
+    /// Anota una pantalla que duplicaba la interna, para volver a duplicarla al abrir.
+    pub fn note_unmirrored(&mut self, name: &str) {
+        if !self.state.unmirrored.iter().any(|n| n == name) {
+            self.state.unmirrored.push(name.to_string());
+            self.save();
+        }
+    }
+
+    /// Tapa abierta y pantalla interna activa: restaurar los espejos pendientes.
+    fn remirror(&mut self) -> Result<(), String> {
+        if self.state.unmirrored.is_empty() {
+            return Ok(());
+        }
+        let monitors = self.hypr.monitors()?;
+        let Some(internal) = monitors.iter().find(|m| m.is_internal() && !m.disabled) else {
+            return Ok(());
+        };
+        for name in std::mem::take(&mut self.state.unmirrored) {
+            if let Some(ext) = monitors.iter().find(|m| m.name == name && !m.disabled) {
+                log(&format!("{} vuelve a duplicar {}", ext.name, internal.name));
+                let mut e = ext.clone();
+                e.mirror = Some(internal.name.clone());
+                config::apply_partial(&self.hypr, &[e])?;
+            }
+        }
+        self.save();
+        Ok(())
+    }
+
     /// Se ha desactivado el modo tapa: deshacer lo que hubiéramos hecho.
     pub fn release(&mut self) -> Result<(), String> {
         self.last_lid = lid::state();
         if !self.state.disabled_by_us && !self.state.dpms_off_by_us {
-            return Ok(());
+            return self.remirror();
         }
         let monitors = self.hypr.monitors()?;
         let Some(internal) = monitors.iter().find(|m| m.is_internal()).cloned() else {
@@ -179,7 +228,7 @@ impl Clamshell {
         self.state.dpms_off_by_us = false;
         self.state.disabled_by_us = false;
         self.save();
-        Ok(())
+        self.remirror()
     }
 
     /// Recalcula y aplica el estado deseado.
@@ -233,7 +282,7 @@ impl Clamshell {
                     lock_session();
                     Ok(())
                 }
-                Action::Disable => self.disable_internal(&internal),
+                Action::Disable => self.disable_internal(&internal, &monitors),
                 Action::Enable => {
                     if lid == Lid::Closed {
                         log("no queda ningún monitor externo: restaurando la pantalla interna");
@@ -251,6 +300,9 @@ impl Clamshell {
                 result = r;
                 break;
             }
+        }
+        if result.is_ok() && lid == Lid::Open {
+            result = self.remirror();
         }
         self.save();
         result

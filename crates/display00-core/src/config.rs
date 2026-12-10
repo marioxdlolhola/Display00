@@ -33,6 +33,9 @@ pub fn lua_rule(m: &Monitor) -> String {
     if m.transform != 0 {
         s.push_str(&format!("    transform = {},\n", m.transform));
     }
+    if let Some(src) = &m.mirror {
+        s.push_str(&format!("    mirror = {src:?},\n"));
+    }
     s.push_str(&format!("    vrr = {}\n}})\n", u8::from(m.vrr)));
     s
 }
@@ -42,8 +45,13 @@ pub fn conf_rule(m: &Monitor) -> String {
     if m.disabled {
         return format!("monitor={},disable\n", m.output_id());
     }
+    let mirror = m
+        .mirror
+        .as_ref()
+        .map(|src| format!(",mirror,{src}"))
+        .unwrap_or_default();
     format!(
-        "monitor={},{},{}x{},{},transform,{},vrr,{}\n",
+        "monitor={},{},{}x{},{},transform,{},vrr,{}{mirror}\n",
         m.output_id(),
         mode_or_preferred(m),
         m.x,
@@ -98,8 +106,19 @@ pub fn apply_partial(hypr: &Hyprland, monitors: &[Monitor]) -> Result<(), String
     }
     // Primero los activos y después los que se desactivan, para que Hyprland nunca se
     // quede sin salidas a mitad del cambio.
+    // Orden: pantallas normales, después las que duplican (su origen ya existe) y por
+    // último las que se desactivan.
     let mut lua = String::new();
-    for m in monitors.iter().filter(|m| !m.disabled) {
+    for m in monitors
+        .iter()
+        .filter(|m| !m.disabled && m.mirror.is_none())
+    {
+        lua.push_str(&lua_rule(m));
+    }
+    for m in monitors
+        .iter()
+        .filter(|m| !m.disabled && m.mirror.is_some())
+    {
         lua.push_str(&lua_rule(m));
     }
     for m in monitors.iter().filter(|m| m.disabled) {
@@ -310,6 +329,14 @@ hl.monitor({
             true,
         );
         assert_eq!(again.matches("hl.monitor(").count(), 2, "{again}");
+    }
+
+    #[test]
+    fn regla_de_espejo() {
+        let mut m = mon("HDMI-A-1", "AOC", 0);
+        m.mirror = Some("eDP-1".into());
+        assert!(lua_rule(&m).contains("mirror = \"eDP-1\""));
+        assert!(conf_rule(&m).trim_end().ends_with(",mirror,eDP-1"));
     }
 
     #[test]

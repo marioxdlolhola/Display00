@@ -17,10 +17,10 @@ import "./App.css";
 
 /** Campos que el usuario puede editar (para saber si hay cambios). */
 const editable = (m: Monitor) =>
-  [m.width, m.height, m.refreshRate, m.x, m.y, m.scale, m.transform, m.disabled, m.vrr].join();
+  [m.width, m.height, m.refreshRate, m.x, m.y, m.scale, m.transform, m.disabled, m.vrr, m.mirror].join();
 
-const pickEditable = ({ width, height, refreshRate, x, y, scale, transform, disabled, vrr }: Monitor) =>
-  ({ width, height, refreshRate, x, y, scale, transform, disabled, vrr });
+const pickEditable = ({ width, height, refreshRate, x, y, scale, transform, disabled, vrr, mirror }: Monitor) =>
+  ({ width, height, refreshRate, x, y, scale, transform, disabled, vrr, mirror });
 
 /** Incorpora el estado real de Hyprland sin perder lo que el usuario está editando:
  *  los monitores modificados (y no aplicados) conservan los valores del usuario. */
@@ -108,7 +108,15 @@ export default function App() {
   }, [monitors, original]);
 
   const update = (id: number, patch: Partial<Monitor>) =>
-    setMonitors((ms) => ms.map((m) => (m.id === id ? { ...m, ...patch } : m)));
+    setMonitors((ms) => {
+      const target = ms.find((m) => m.id === id);
+      return ms.map((m) => {
+        if (m.id === id) return { ...m, ...patch };
+        // Si se desactiva una pantalla, las que la duplicaban vuelven a extender.
+        if (patch.disabled && target && m.mirror === target.name) return { ...m, mirror: null };
+        return m;
+      });
+    });
 
   const apply = async () => {
     setBusy(true);
@@ -202,7 +210,11 @@ export default function App() {
           onMove={(id, x, y) => update(id, { x, y })}
         />
         {current && (
-          <MonitorPanel monitor={current} onChange={(p) => update(current.id, p)} />
+          <MonitorPanel
+            monitor={current}
+            monitors={monitors}
+            onChange={(p) => update(current.id, p)}
+          />
         )}
       </main>
 

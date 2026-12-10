@@ -87,7 +87,22 @@ impl Hyprland {
 
     pub fn monitors(&self) -> Result<Vec<Monitor>, String> {
         let json = self.request("j/monitors all")?;
-        serde_json::from_str(&json).map_err(|e| format!("JSON de Hyprland inválido: {e}"))
+        let mut list: Vec<Monitor> =
+            serde_json::from_str(&json).map_err(|e| format!("JSON de Hyprland inválido: {e}"))?;
+        // `mirrorOf` es el id del origen ("none" si no duplica): traducirlo a nombre.
+        let names: Vec<(i64, String)> = list.iter().map(|m| (m.id, m.name.clone())).collect();
+        for m in &mut list {
+            m.mirror = match m.mirror_of.as_str() {
+                "" | "none" => None,
+                v => v
+                    .parse::<i64>()
+                    .ok()
+                    .and_then(|id| names.iter().find(|(i, _)| *i == id))
+                    .map(|(_, n)| n.clone())
+                    .or_else(|| Some(v.to_string())),
+            };
+        }
+        Ok(list)
     }
 
     /// Ejecuta código Lua en Hyprland (`hyprctl eval`).

@@ -300,3 +300,20 @@ button.icon:hover { color: var(--text); background: var(--surface-2); border-col
 }
 .action-bar span { font-size: 13px; color: #fbbf24; margin-right: 6px; white-space: nowrap; }
 @keyframes toast-in { from { opacity: 0; translate: 0 8px; } }
+
+/* Extender / Duplicar */
+.segmented {
+  display: grid; grid-template-columns: 1fr 1fr; gap: 4px; padding: 4px;
+  border-radius: 10px; background: var(--bg); border: 1px solid var(--border);
+}
+.segmented button { border: none; background: transparent; padding: 7px 10px; border-radius: 7px; color: var(--muted); }
+.segmented button.active { background: var(--surface-2); color: var(--text); box-shadow: 0 1px 3px rgba(0,0,0,.35); }
+.segmented button:disabled { opacity: .4; }
+fieldset.plain { border: none; margin: 0; padding: 0; min-width: 0; }
+fieldset.plain:disabled { opacity: .45; }
+
+.monitor.mirror {
+  cursor: pointer; border-style: dashed; z-index: 2;
+  background: linear-gradient(160deg, rgba(124,156,255,.18), rgba(167,139,250,.12));
+  backdrop-filter: blur(2px);
+}

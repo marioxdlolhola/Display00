@@ -90,6 +90,9 @@ impl Daemon {
                 Ok(false) => {}
                 Err(e) => log(&format!("error (autoconfiguración): {e}")),
             }
+            for name in self.auto.take_unmirrored() {
+                self.clamshell.note_unmirrored(&name);
+            }
         }
 
         inhibitor.set(settings.lid_mode);
