@@ -14,9 +14,22 @@ export interface Monitor {
   transform: number;
   focused: boolean;
   disabled: boolean;
+  dpmsStatus: boolean;
   vrr: boolean;
   availableModes: string[];
-  mirrorOf: string | null;
+  mirrorOf: string;
+}
+
+export interface LidStatus {
+  internal: string | null;
+  lid: "open" | "closed" | null;
+  enabled: boolean;
+  active: boolean;
+  conflict: boolean;
+}
+
+export function isInternal(m: Monitor) {
+  return /^(eDP|LVDS|DSI)/.test(m.name);
 }
 
 export interface ConfigPreview {

@@ -7,6 +7,7 @@ Gestor de pantallas para **Hyprland**, ligero y 100 % local. Backend en **Rust**
 - Lee los monitores con `hyprctl monitors all -j`.
 - Lienzo con los monitores a escala, arrastrables y con ajuste a los bordes.
 - Panel para modo, posición, escala, rotación, VRR y activar o desactivar cada monitor.
+- **Modo tapa** (en la pantalla interna): al cerrar la tapa con un monitor HDMI/DisplayPort activo, ese pasa a ser el único. Si se apaga el externo con la tapa cerrada, el equipo sigue encendido y todo se recupera al encender un monitor o abrir la tapa. Lo gestiona el daemon `display00d`.
 - Vista previa de la configuración en formato `monitors.lua` (Hyprland ≥ 0.55) y `monitors.conf`. Todavía no escribe ni aplica nada.
 
 ## Requisitos (Arch)
@@ -26,8 +27,26 @@ pnpm tauri dev
 
 ```sh
 pnpm tauri build --no-bundle
-# binario: src-tauri/target/release/display00
+# app:    target/release/display00
+# daemon: target/release/display00d (lo compila el propio build)
 ```
+
+## Modo tapa (`display00d`)
+
+Daemon mínimo (~0,5 MB, ~2 MB de RAM, sin interfaz) que se instala como servicio de usuario al activar la opción en la app:
+
+- Binario: `~/.local/share/display00/display00d`
+- Servicio: `~/.config/systemd/user/display00d.service`
+- Estado: `~/.local/state/display00/clamshell.json`
+- Logs: `journalctl --user -u display00d -f`
+
+| Tapa    | Monitor externo activo | Pantalla interna                          |
+|---------|------------------------|-------------------------------------------|
+| cerrada | sí                     | desactivada (el externo queda como único) |
+| cerrada | no                     | activa con DPMS apagado (nunca 0 salidas) |
+| abierta | —                      | activa y encendida                        |
+
+Escucha los eventos de monitores de Hyprland, lee la tapa en ACPI y recalcula el estado completo en cada cambio (y cada 5 s), así que no depende de no perderse ningún evento. Mientras corre bloquea la acción de tapa de logind, de modo que cerrar la tapa nunca suspende el equipo.
 
 ## Estructura
 
@@ -35,7 +54,13 @@ pnpm tauri build --no-bundle
 src/                 Frontend React
   components/        LayoutCanvas (lienzo), MonitorPanel (propiedades)
   lib/               Tipos y llamadas al backend
-src-tauri/src/
-  lib.rs             Comandos Tauri expuestos al frontend
-  hyprland.rs        Lectura de monitores y generación de configuración
+src-tauri/src/lib.rs Comandos Tauri expuestos al frontend
+crates/display00-core/
+  ipc.rs             Socket IPC de Hyprland y `hyprctl eval`
+  monitor.rs         Modelo de monitor
+  config.rs          Generación de monitors.lua / monitors.conf
+  lid.rs             Estado de la tapa (ACPI)
+  clamshell.rs       Lógica del modo tapa (con tests)
+  service.rs         Instalación del servicio systemd de usuario
+crates/display00d/   Daemon del modo tapa
 ```

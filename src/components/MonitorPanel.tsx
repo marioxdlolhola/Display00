@@ -1,4 +1,5 @@
-import type { Monitor } from "../lib/types";
+import { isInternal, type Monitor } from "../lib/types";
+import { LidCard } from "./LidCard";
 
 interface Props {
   monitor: Monitor;
@@ -114,6 +115,8 @@ export function MonitorPanel({ monitor: m, onChange }: Props) {
         />
         <span>VRR (Adaptive Sync)</span>
       </label>
+
+      {isInternal(m) && <LidCard />}
 
       <dl className="meta">
         <dt>Fabricante</dt>

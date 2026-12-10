@@ -1,0 +1,10 @@
+[package]
+name = "display00-core"
+description = "Lógica compartida de Display00: IPC de Hyprland, monitores y modo tapa"
+version.workspace = true
+edition.workspace = true
+authors.workspace = true
+
+[dependencies]
+serde = { workspace = true }
+serde_json = { workspace = true }

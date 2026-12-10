@@ -1,0 +1,431 @@
+//! Modo tapa ("clamshell"), al estilo Windows.
+//!
+//! El estado deseado se recalcula entero en cada `tick` a partir de dos datos — la tapa
+//! y qué monitores externos hay activos — de modo que un evento perdido nunca deja el
+//! sistema en un estado incorrecto:
+//!
+//! | Tapa    | Externo activo | Pantalla interna                       |
+//! |---------|----------------|----------------------------------------|
+//! | cerrada | sí             | desactivada (el externo queda único)   |
+//! | cerrada | no             | activa con DPMS apagado (nunca 0 salidas) |
+//! | abierta | —              | activa y encendida                      |
+//!
+//! Solo se reactiva la pantalla interna con la tapa abierta si la desactivamos nosotros
+//! (o si la tapa acaba de abrirse), para respetar a quien la apague a propósito.
+//! El DPMS solo se enciende si lo apagamos nosotros, para no pelear con hypridle.
+
+use std::path::PathBuf;
+use std::thread::sleep;
+use std::time::Duration;
+
+use serde::{Deserialize, Serialize};
+
+use crate::ipc::Hyprland;
+use crate::lid::{self, Lid};
+use crate::monitor::Monitor;
+
+/// Configuración de la pantalla interna para poder restaurarla tal cual.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+struct SavedOutput {
+    output: String,
+    mode: String,
+    position: String,
+    scale: f64,
+    transform: u8,
+    vrr: bool,
+}
+
+impl SavedOutput {
+    fn from_monitor(m: &Monitor) -> Self {
+        Self {
+            output: m.output_id(),
+            mode: m.mode(),
+            position: format!("{}x{}", m.x, m.y),
+            scale: m.scale,
+            transform: m.transform,
+            vrr: m.vrr,
+        }
+    }
+
+    fn fallback(m: &Monitor) -> Self {
+        Self {
+            output: m.output_id(),
+            mode: "preferred".into(),
+            position: "auto".into(),
+            scale: 1.0,
+            transform: 0,
+            vrr: false,
+        }
+    }
+
+    fn to_lua(&self) -> String {
+        format!(
+            "hl.monitor({{ output = {:?}, mode = {:?}, position = {:?}, scale = {}, transform = {}, vrr = {}, disabled = false }})",
+            self.output,
+            self.mode,
+            self.position,
+            self.scale,
+            self.transform,
+            u8::from(self.vrr)
+        )
+    }
+}
+
+/// Estado persistente (sobrevive a reinicios del daemon).
+#[derive(Debug, Default, Serialize, Deserialize)]
+struct State {
+    disabled_by_us: bool,
+    dpms_off_by_us: bool,
+    saved: Option<SavedOutput>,
+}
+
+fn state_path() -> PathBuf {
+    let base = std::env::var_os("XDG_STATE_HOME")
+        .map(PathBuf::from)
+        .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".local/state")))
+        .unwrap_or_else(|| PathBuf::from("/tmp"));
+    base.join("display00").join("clamshell.json")
+}
+
+pub struct Clamshell {
+    hypr: Hyprland,
+    state: State,
+    last_lid: Option<Lid>,
+}
+
+impl Clamshell {
+    pub fn new(hypr: Hyprland) -> Self {
+        let state = std::fs::read_to_string(state_path())
+            .ok()
+            .and_then(|s| serde_json::from_str(&s).ok())
+            .unwrap_or_default();
+        Self {
+            hypr,
+            state,
+            last_lid: None,
+        }
+    }
+
+    /// Último estado de tapa visto (para detectar cambios con lecturas baratas).
+    pub fn last_lid(&self) -> Option<Lid> {
+        self.last_lid
+    }
+
+    fn save(&self) {
+        let p = state_path();
+        if let Some(dir) = p.parent() {
+            let _ = std::fs::create_dir_all(dir);
+        }
+        if let Ok(json) = serde_json::to_string_pretty(&self.state) {
+            let _ = std::fs::write(p, json);
+        }
+    }
+
+    fn dpms(&self, m: &Monitor, on: bool) -> Result<(), String> {
+        self.hypr.eval(&format!(
+            "hl.dispatch(hl.dsp.dpms({{ action = {:?}, monitor = hl.get_monitor({:?}) }}))",
+            if on { "enable" } else { "disable" },
+            m.name
+        ))
+    }
+
+    fn enable_internal(&mut self, m: &Monitor) -> Result<(), String> {
+        let cfg = self
+            .state
+            .saved
+            .clone()
+            .unwrap_or_else(|| SavedOutput::fallback(m));
+        log(&format!(
+            "activando {} ({} en {})",
+            m.name, cfg.mode, cfg.position
+        ));
+        self.hypr.eval(&cfg.to_lua())?;
+        self.state.disabled_by_us = false;
+        // Hyprland necesita un instante para recrear la salida antes de aceptar DPMS.
+        sleep(Duration::from_millis(500));
+        Ok(())
+    }
+
+    fn disable_internal(&mut self, m: &Monitor) -> Result<(), String> {
+        log(&format!(
+            "desactivando {} (tapa cerrada con monitor externo)",
+            m.name
+        ));
+        self.hypr.eval(&format!(
+            "hl.monitor({{ output = {:?}, disabled = true }})",
+            m.output_id()
+        ))?;
+        self.state.disabled_by_us = true;
+        self.state.dpms_off_by_us = false;
+        Ok(())
+    }
+
+    /// Recalcula y aplica el estado deseado.
+    pub fn tick(&mut self) -> Result<(), String> {
+        let Some(lid) = lid::state() else {
+            return Ok(()); // sin tapa: nada que hacer
+        };
+        let lid_changed = self.last_lid.is_some_and(|l| l != lid);
+        self.last_lid = Some(lid);
+        if lid_changed {
+            log(&format!(
+                "tapa {}",
+                if lid == Lid::Closed {
+                    "cerrada"
+                } else {
+                    "abierta"
+                }
+            ));
+        }
+
+        let monitors = self.hypr.monitors()?;
+        let Some(internal) = monitors.iter().find(|m| m.is_internal()).cloned() else {
+            return Ok(());
+        };
+        let external_active = monitors
+            .iter()
+            .any(|m| !m.is_internal() && !m.is_virtual() && !m.disabled);
+
+        // Recordar la configuración de la interna mientras está activa.
+        if !internal.disabled {
+            let current = SavedOutput::from_monitor(&internal);
+            if self.state.saved.as_ref() != Some(&current) {
+                self.state.saved = Some(current);
+                self.save();
+            }
+        }
+
+        let actions = decide(&Input {
+            lid,
+            lid_changed,
+            external_active,
+            internal_disabled: internal.disabled,
+            internal_dpms_on: internal.dpms_status,
+            disabled_by_us: self.state.disabled_by_us,
+            dpms_off_by_us: self.state.dpms_off_by_us,
+        });
+        let mut result = Ok(());
+        for action in actions {
+            let r = match action {
+                Action::Disable => self.disable_internal(&internal),
+                Action::Enable => {
+                    if lid == Lid::Closed {
+                        log("no queda ningún monitor externo: restaurando la pantalla interna");
+                    }
+                    self.enable_internal(&internal)
+                }
+                Action::DpmsOff => self.dpms(&internal, false).map(|_| {
+                    self.state.dpms_off_by_us = true;
+                }),
+                Action::DpmsOn => self.dpms(&internal, true).map(|_| {
+                    self.state.dpms_off_by_us = false;
+                }),
+            };
+            if r.is_err() {
+                result = r;
+                break;
+            }
+        }
+        self.save();
+        result
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Action {
+    Disable,
+    Enable,
+    DpmsOff,
+    DpmsOn,
+}
+
+#[derive(Debug, Clone, Copy)]
+pub struct Input {
+    pub lid: Lid,
+    pub lid_changed: bool,
+    pub external_active: bool,
+    pub internal_disabled: bool,
+    pub internal_dpms_on: bool,
+    pub disabled_by_us: bool,
+    pub dpms_off_by_us: bool,
+}
+
+/// Decisión pura (sin efectos): qué hacer con la pantalla interna.
+pub fn decide(i: &Input) -> Vec<Action> {
+    use Action::*;
+    match i.lid {
+        Lid::Closed if i.external_active => {
+            if i.internal_disabled {
+                vec![]
+            } else {
+                vec![Disable]
+            }
+        }
+        // Sin externo: la interna debe existir (nunca dejar Hyprland sin salidas),
+        // pero apagada porque la tapa está cerrada.
+        Lid::Closed => {
+            if i.internal_disabled {
+                vec![Enable, DpmsOff]
+            } else if i.internal_dpms_on {
+                vec![DpmsOff]
+            } else {
+                vec![]
+            }
+        }
+        Lid::Open => {
+            if i.internal_disabled && (i.disabled_by_us || i.lid_changed) {
+                vec![Enable, DpmsOn]
+            } else if !i.internal_disabled
+                && !i.internal_dpms_on
+                && (i.dpms_off_by_us || i.lid_changed)
+            {
+                vec![DpmsOn]
+            } else {
+                vec![]
+            }
+        }
+    }
+}
+
+pub fn log(msg: &str) {
+    eprintln!("[display00d] {msg}");
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use Action::*;
+
+    fn base() -> Input {
+        Input {
+            lid: Lid::Open,
+            lid_changed: false,
+            external_active: false,
+            internal_disabled: false,
+            internal_dpms_on: true,
+            disabled_by_us: false,
+            dpms_off_by_us: false,
+        }
+    }
+
+    #[test]
+    fn abierta_y_normal_no_hace_nada() {
+        assert_eq!(decide(&base()), vec![]);
+    }
+
+    #[test]
+    fn cerrar_con_externo_desactiva_interna() {
+        let i = Input {
+            lid: Lid::Closed,
+            lid_changed: true,
+            external_active: true,
+            ..base()
+        };
+        assert_eq!(decide(&i), vec![Disable]);
+    }
+
+    #[test]
+    fn cerrada_con_externo_e_interna_ya_desactivada_es_estable() {
+        let i = Input {
+            lid: Lid::Closed,
+            external_active: true,
+            internal_disabled: true,
+            disabled_by_us: true,
+            ..base()
+        };
+        assert_eq!(decide(&i), vec![]);
+    }
+
+    #[test]
+    fn cerrada_y_se_apaga_el_externo_restaura_interna_apagada() {
+        // El caso crítico: nunca dejar Hyprland sin salidas.
+        let i = Input {
+            lid: Lid::Closed,
+            external_active: false,
+            internal_disabled: true,
+            disabled_by_us: true,
+            ..base()
+        };
+        assert_eq!(decide(&i), vec![Enable, DpmsOff]);
+    }
+
+    #[test]
+    fn cerrada_sin_externo_y_vuelve_el_externo() {
+        let i = Input {
+            lid: Lid::Closed,
+            external_active: true,
+            internal_dpms_on: false,
+            dpms_off_by_us: true,
+            ..base()
+        };
+        assert_eq!(decide(&i), vec![Disable]);
+    }
+
+    #[test]
+    fn cerrar_sin_externo_solo_apaga_el_panel() {
+        let i = Input {
+            lid: Lid::Closed,
+            lid_changed: true,
+            ..base()
+        };
+        assert_eq!(decide(&i), vec![DpmsOff]);
+    }
+
+    #[test]
+    fn cerrada_sin_externo_ya_apagada_es_estable() {
+        let i = Input {
+            lid: Lid::Closed,
+            internal_dpms_on: false,
+            dpms_off_by_us: true,
+            ..base()
+        };
+        assert_eq!(decide(&i), vec![]);
+    }
+
+    #[test]
+    fn abrir_tras_modo_externo_restaura_interna() {
+        let i = Input {
+            lid: Lid::Open,
+            lid_changed: true,
+            external_active: true,
+            internal_disabled: true,
+            disabled_by_us: true,
+            ..base()
+        };
+        assert_eq!(decide(&i), vec![Enable, DpmsOn]);
+    }
+
+    #[test]
+    fn abrir_tras_cerrar_sin_externo_enciende_panel() {
+        let i = Input {
+            lid: Lid::Open,
+            lid_changed: true,
+            internal_dpms_on: false,
+            dpms_off_by_us: true,
+            ..base()
+        };
+        assert_eq!(decide(&i), vec![DpmsOn]);
+    }
+
+    #[test]
+    fn respeta_interna_desactivada_a_mano_con_tapa_abierta() {
+        let i = Input {
+            internal_disabled: true,
+            disabled_by_us: false,
+            external_active: true,
+            ..base()
+        };
+        assert_eq!(decide(&i), vec![]);
+    }
+
+    #[test]
+    fn no_pelea_con_hypridle() {
+        // Panel apagado por inactividad (no por nosotros) con la tapa abierta: no tocar.
+        let i = Input {
+            internal_dpms_on: false,
+            dpms_off_by_us: false,
+            ..base()
+        };
+        assert_eq!(decide(&i), vec![]);
+    }
+}

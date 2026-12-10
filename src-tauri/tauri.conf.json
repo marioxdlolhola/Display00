@@ -4,9 +4,9 @@
   "version": "0.1.0",
   "identifier": "net.apfutura.display00",
   "build": {
-    "beforeDevCommand": "pnpm dev",
+    "beforeDevCommand": "cargo build -p display00d && pnpm dev",
     "devUrl": "http://localhost:1420",
-    "beforeBuildCommand": "pnpm build",
+    "beforeBuildCommand": "cargo build --release -p display00d && pnpm build",
     "frontendDist": "../dist"
   },
   "app": {

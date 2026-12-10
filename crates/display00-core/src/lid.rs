@@ -1,0 +1,24 @@
+//! Estado físico de la tapa, leído de ACPI.
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Lid {
+    Open,
+    Closed,
+}
+
+/// `None` si el equipo no expone la tapa (sobremesa) o no se puede leer.
+pub fn state() -> Option<Lid> {
+    let dir = std::fs::read_dir("/proc/acpi/button/lid").ok()?;
+    for entry in dir.flatten() {
+        let Ok(s) = std::fs::read_to_string(entry.path().join("state")) else {
+            continue;
+        };
+        if s.contains("closed") {
+            return Some(Lid::Closed);
+        }
+        if s.contains("open") {
+            return Some(Lid::Open);
+        }
+    }
+    None
+}
