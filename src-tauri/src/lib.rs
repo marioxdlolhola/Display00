@@ -1,4 +1,5 @@
 use display00_core::ipc::Hyprland;
+use display00_core::settings::Settings;
 use display00_core::{Monitor, config, lid, service};
 use serde::Serialize;
 
@@ -79,6 +80,17 @@ async fn set_lid_mode(enabled: bool) -> Result<LidStatus, String> {
     lid_status().await
 }
 
+#[tauri::command]
+fn get_settings() -> Settings {
+    Settings::load()
+}
+
+#[tauri::command]
+fn save_settings(settings: Settings) -> Result<Settings, String> {
+    settings.save()?;
+    Ok(settings)
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     tauri::Builder::default()
@@ -86,7 +98,9 @@ pub fn run() {
             get_monitors,
             preview_config,
             lid_status,
-            set_lid_mode
+            set_lid_mode,
+            get_settings,
+            save_settings
         ])
         .run(tauri::generate_context!())
         .expect("error al iniciar Display00");

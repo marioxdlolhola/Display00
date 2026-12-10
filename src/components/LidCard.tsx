@@ -1,16 +1,18 @@
 import { useEffect, useState } from "react";
-import { lidStatus, setLidMode } from "../lib/api";
-import type { LidStatus } from "../lib/types";
+import { getSettings, lidStatus, saveSettings, setLidMode } from "../lib/api";
+import type { LidStatus, Settings } from "../lib/types";
 
 /** Tarjeta del modo tapa: solo se muestra en la pantalla interna del portátil. */
 export function LidCard() {
   const [status, setStatus] = useState<LidStatus | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [settings, setSettings] = useState<Settings | null>(null);
 
   useEffect(() => {
     const load = () => lidStatus().then(setStatus).catch((e) => setError(String(e)));
     load();
+    getSettings().then(setSettings).catch((e) => setError(String(e)));
     const t = setInterval(load, 2000); // refleja la tapa y el servicio en vivo
     return () => clearInterval(t);
   }, []);
@@ -30,6 +32,17 @@ export function LidCard() {
   };
 
   const on = status.enabled;
+
+  const updateSettings = async (patch: Partial<Settings>) => {
+    if (!settings) return;
+    const next = { ...settings, ...patch };
+    setSettings(next);
+    try {
+      await saveSettings(next);
+    } catch (e) {
+      setError(String(e));
+    }
+  };
 
   return (
     <section className="card">
@@ -57,6 +70,34 @@ export function LidCard() {
         />
         <span className="toggle-track" />
       </label>
+
+      {on && settings && (
+        <div className="sub">
+          <label className="toggle">
+            <span className="toggle-text">
+              <strong>Bloquear la sesión</strong>
+              <small>Al cerrar la tapa sin monitor externo, o si este se apaga con la tapa cerrada.</small>
+            </span>
+            <input
+              type="checkbox"
+              checked={settings.lockOnLidClose}
+              onChange={(e) => updateSettings({ lockOnLidClose: e.target.checked })}
+            />
+            <span className="toggle-track" />
+          </label>
+          {settings.lockOnLidClose && (
+            <div className="field">
+              <span>Comando de bloqueo</span>
+              <input
+                type="text"
+                spellCheck={false}
+                defaultValue={settings.lockCommand}
+                onBlur={(e) => updateSettings({ lockCommand: e.target.value })}
+              />
+            </div>
+          )}
+        </div>
+      )}
 
       {on && (
         <p className={`status ${status.active ? "ok" : "bad"}`}>

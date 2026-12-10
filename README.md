@@ -38,12 +38,13 @@ Daemon mínimo (~0,5 MB, ~2 MB de RAM, sin interfaz) que se instala como servici
 - Binario: `~/.local/share/display00/display00d`
 - Servicio: `~/.config/systemd/user/display00d.service`
 - Estado: `~/.local/state/display00/clamshell.json`
+- Ajustes: `~/.config/display00/settings.json` (bloqueo de sesión y comando de bloqueo)
 - Logs: `journalctl --user -u display00d -f`
 
 | Tapa    | Monitor externo activo | Pantalla interna                          |
 |---------|------------------------|-------------------------------------------|
 | cerrada | sí                     | desactivada (el externo queda como único) |
-| cerrada | no                     | activa con DPMS apagado (nunca 0 salidas) |
+| cerrada | no                     | activa con DPMS apagado (nunca 0 salidas) y sesión bloqueada (opcional) |
 | abierta | —                      | activa y encendida                        |
 
 Escucha los eventos de monitores de Hyprland, lee la tapa en ACPI y recalcula el estado completo en cada cambio (y cada 5 s), así que no depende de no perderse ningún evento. Mientras corre bloquea la acción de tapa de logind, de modo que cerrar la tapa nunca suspende el equipo.
@@ -64,3 +65,5 @@ crates/display00-core/
   service.rs         Instalación del servicio systemd de usuario
 crates/display00d/   Daemon del modo tapa
 ```
+
+> Si tu configuración de Hyprland ya tiene binds `switch:on/off:Lid Switch`, desactívalos: la app avisa si los detecta.

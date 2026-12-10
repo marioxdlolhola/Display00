@@ -173,3 +173,8 @@ button.primary {
   background: rgba(251,191,36,.08); color: #fbbf24; border: 1px solid rgba(251,191,36,.2);
 }
 .warn code { font-size: 11px; }
+.sub {
+  display: flex; flex-direction: column; gap: 12px;
+  padding-left: 12px; border-left: 2px solid var(--border);
+}
+.sub input[type="text"] { font-family: "JetBrains Mono", ui-monospace, monospace; font-size: 12px; }

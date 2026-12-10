@@ -23,6 +23,7 @@ use serde::{Deserialize, Serialize};
 use crate::ipc::Hyprland;
 use crate::lid::{self, Lid};
 use crate::monitor::Monitor;
+use crate::settings::Settings;
 
 /// Configuración de la pantalla interna para poder restaurarla tal cual.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -207,6 +208,10 @@ impl Clamshell {
         let mut result = Ok(());
         for action in actions {
             let r = match action {
+                Action::Lock => {
+                    lock_session();
+                    Ok(())
+                }
                 Action::Disable => self.disable_internal(&internal),
                 Action::Enable => {
                     if lid == Lid::Closed {
@@ -233,6 +238,7 @@ impl Clamshell {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Action {
+    Lock,
     Disable,
     Enable,
     DpmsOff,
@@ -263,14 +269,18 @@ pub fn decide(i: &Input) -> Vec<Action> {
         }
         // Sin externo: la interna debe existir (nunca dejar Hyprland sin salidas),
         // pero apagada porque la tapa está cerrada.
+        // Se bloquea al cerrar la tapa o si el externo desaparece con la tapa cerrada.
         Lid::Closed => {
-            if i.internal_disabled {
-                vec![Enable, DpmsOff]
-            } else if i.internal_dpms_on {
-                vec![DpmsOff]
-            } else {
-                vec![]
+            let mut a = Vec::new();
+            if i.lid_changed || i.internal_disabled {
+                a.push(Lock);
             }
+            if i.internal_disabled {
+                a.extend([Enable, DpmsOff]);
+            } else if i.internal_dpms_on {
+                a.push(DpmsOff);
+            }
+            a
         }
         Lid::Open => {
             if i.internal_disabled && (i.disabled_by_us || i.lid_changed) {
@@ -284,6 +294,25 @@ pub fn decide(i: &Input) -> Vec<Action> {
                 vec![]
             }
         }
+    }
+}
+
+/// Bloquea la sesión según los ajustes. `setsid -f` desacopla el bloqueador para que
+/// el daemon no espere por él ni lo arrastre si se reinicia.
+fn lock_session() {
+    let settings = Settings::load();
+    if !settings.lock_on_lid_close || settings.lock_command.trim().is_empty() {
+        return;
+    }
+    log(&format!("bloqueando sesión: {}", settings.lock_command));
+    let spawned = std::process::Command::new("setsid")
+        .args(["-f", "sh", "-c", &settings.lock_command])
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .status();
+    if let Err(e) = spawned {
+        log(&format!("error al bloquear: {e}"));
     }
 }
 
@@ -346,7 +375,7 @@ mod tests {
             disabled_by_us: true,
             ..base()
         };
-        assert_eq!(decide(&i), vec![Enable, DpmsOff]);
+        assert_eq!(decide(&i), vec![Lock, Enable, DpmsOff]);
     }
 
     #[test]
@@ -362,13 +391,13 @@ mod tests {
     }
 
     #[test]
-    fn cerrar_sin_externo_solo_apaga_el_panel() {
+    fn cerrar_sin_externo_bloquea_y_apaga_el_panel() {
         let i = Input {
             lid: Lid::Closed,
             lid_changed: true,
             ..base()
         };
-        assert_eq!(decide(&i), vec![DpmsOff]);
+        assert_eq!(decide(&i), vec![Lock, DpmsOff]);
     }
 
     #[test]
@@ -416,6 +445,27 @@ mod tests {
             ..base()
         };
         assert_eq!(decide(&i), vec![]);
+    }
+
+    #[test]
+    fn cerrar_con_externo_no_bloquea() {
+        let i = Input {
+            lid: Lid::Closed,
+            lid_changed: true,
+            external_active: true,
+            ..base()
+        };
+        assert!(!decide(&i).contains(&Lock));
+    }
+
+    #[test]
+    fn panel_reencendido_con_tapa_cerrada_se_apaga_sin_rebloquear() {
+        let i = Input {
+            lid: Lid::Closed,
+            internal_dpms_on: true,
+            ..base()
+        };
+        assert_eq!(decide(&i), vec![DpmsOff]);
     }
 
     #[test]

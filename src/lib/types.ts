@@ -44,3 +44,8 @@ export function logicalSize(m: Monitor): { w: number; h: number } {
   const h = Math.round((rotated ? m.width : m.height) / m.scale);
   return { w, h };
 }
+
+export interface Settings {
+  lockOnLidClose: boolean;
+  lockCommand: string;
+}

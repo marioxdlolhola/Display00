@@ -6,5 +6,6 @@ pub mod ipc;
 pub mod lid;
 pub mod monitor;
 pub mod service;
+pub mod settings;
 
 pub use monitor::Monitor;

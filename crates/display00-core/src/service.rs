@@ -54,6 +54,7 @@ After=graphical-session.target
 [Service]
 Type=simple
 ExecStart={}
+KillMode=process
 Restart=always
 RestartSec=2
 
