@@ -1,0 +1,33 @@
+export interface Monitor {
+  id: number;
+  name: string;
+  description: string;
+  make: string;
+  model: string;
+  serial: string;
+  width: number;
+  height: number;
+  refreshRate: number;
+  x: number;
+  y: number;
+  scale: number;
+  transform: number;
+  focused: boolean;
+  disabled: boolean;
+  vrr: boolean;
+  availableModes: string[];
+  mirrorOf: string | null;
+}
+
+export interface ConfigPreview {
+  lua: string;
+  conf: string;
+}
+
+/** Tamaño lógico (en píxeles de layout) teniendo en cuenta escala y rotación. */
+export function logicalSize(m: Monitor): { w: number; h: number } {
+  const rotated = m.transform % 2 === 1;
+  const w = Math.round((rotated ? m.height : m.width) / m.scale);
+  const h = Math.round((rotated ? m.width : m.height) / m.scale);
+  return { w, h };
+}
