@@ -48,10 +48,7 @@ button.primary {
 }
 .brand { display: flex; align-items: center; gap: 10px; }
 .brand h1 { font-size: 17px; margin: 0; font-weight: 600; letter-spacing: .3px; }
-.logo {
-  display: grid; place-items: center; width: 28px; height: 28px; border-radius: 8px;
-  background: linear-gradient(135deg, var(--accent), var(--accent-2)); color: #0b0d12;
-}
+.logo { width: 30px; height: 30px; display: block; filter: drop-shadow(0 2px 6px rgba(124,156,255,.35)); }
 .actions { display: flex; gap: 8px; }
 
 .error {
@@ -230,7 +227,6 @@ button.ghost:hover { border-color: var(--danger); color: var(--danger); }
    Reorganización: barra superior, panel por secciones, barra de acciones
    --------------------------------------------------------------------------- */
 .topbar { gap: 16px; }
-.logo svg { width: 16px; height: 16px; }
 
 .monitor-tabs {
   display: flex; gap: 4px; flex: 1; justify-content: center; min-width: 0;

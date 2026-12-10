@@ -1,5 +1,7 @@
 # Display00
 
+<p align="center"><img src="assets/logo.svg" width="128" alt="Display00"></p>
+
 Gestor de pantallas para **Hyprland**, ligero y 100 % local. Backend en **Rust** y frontend en **React + TypeScript**, empaquetado con **Tauri 2** (usa el WebKitGTK del sistema, sin Chromium embebido).
 
 ## Funciones actuales

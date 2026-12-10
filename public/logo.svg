@@ -1,0 +1,36 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024">
+  <!-- Display00: monitor con asterisco -->
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#7c9cff"/>
+      <stop offset="1" stop-color="#a78bfa"/>
+    </linearGradient>
+    <linearGradient id="screen" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#0b0d12" stop-opacity=".28"/>
+      <stop offset="1" stop-color="#0b0d12" stop-opacity=".12"/>
+    </linearGradient>
+  </defs>
+
+  <rect width="1024" height="1024" rx="232" fill="url(#bg)"/>
+
+  <g fill="none" stroke="#fff" stroke-width="44" stroke-linejoin="round" stroke-linecap="round">
+    <!-- Carcasa y pantalla -->
+    <rect x="178" y="222" width="668" height="464" rx="60" fill="url(#screen)"/>
+    <!-- Barra inferior -->
+    <line x1="178" y1="590" x2="846" y2="590"/>
+    <!-- Cuello -->
+    <line x1="452" y1="686" x2="452" y2="752"/>
+    <line x1="572" y1="686" x2="572" y2="752"/>
+    <!-- Pie -->
+    <path d="M380 822 V800 Q380 754 428 754 H596 Q644 754 644 800 V822 Z"/>
+  </g>
+  <!-- Botón -->
+  <rect x="740" y="620" width="40" height="40" rx="8" fill="#fff"/>
+
+  <!-- Asterisco centrado en la pantalla -->
+  <g transform="translate(512 406)" fill="#fff">
+    <rect x="-30" y="-122" width="60" height="244" rx="10"/>
+    <rect x="-30" y="-122" width="60" height="244" rx="10" transform="rotate(60)"/>
+    <rect x="-30" y="-122" width="60" height="244" rx="10" transform="rotate(-60)"/>
+  </g>
+</svg>

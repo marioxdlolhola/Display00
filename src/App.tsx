@@ -159,9 +159,7 @@ export default function App() {
     <div className="app">
       <header className="topbar">
         <div className="brand">
-          <span className="logo">
-            <IconMonitor />
-          </span>
+          <img className="logo" src="/logo.svg" alt="" draggable={false} />
           <h1>Display00</h1>
         </div>
 
