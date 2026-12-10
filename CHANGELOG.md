@@ -3,6 +3,24 @@
 Todos los cambios relevantes de Display00 se documentan en este archivo.
 El formato sigue [Keep a Changelog](https://keepachangelog.com/es-ES/1.1.0/).
 
+## [0.4.2] - 2026-12-10
+
+### Correcciones
+
+- Las copias de seguridad de tu configuración van ahora a `~/.local/state/display00/backups/`, y la primera versión anterior a Display00 se conserva siempre.
+- Escritura de la configuración más segura: atómica y con nombres de monitor con caracteres especiales bien escapados.
+- Se respetan las reglas comentadas, `$variables` en `source` y los valores VRR 2 y 3 de tu configuración.
+- Las llamadas a Hyprland tienen tiempo máximo: un Hyprland colgado ya no bloquea la app ni el servicio.
+- El servicio limita los reintentos de aplicar una configuración y restaura la recordada si la app muere durante una prueba sin confirmar.
+- Al cerrar la app con un cambio sin confirmar, se deshace; el cambio se marca antes de aplicarlo.
+- Solo se abre una ventana de Display00: abrirla de nuevo enfoca la existente.
+- Mejoras en el diálogo de confirmación (teclado), el clic en el lienzo y la reconexión con el servicio.
+- Actualizaciones más robustas: bloqueo de instalación, versiones en borrador ignoradas y detección de ejecutable borrado.
+- Si ya tienes la última versión, la app lo indica en vez de decir que se ha actualizado.
+- La actualización automática del sistema respeta el ajuste de desactivarla de cualquier usuario.
+- El servicio systemd se reinicia siempre tras un fallo y se retira una unidad de usuario antigua que lo anulaba.
+- El instalador es atómico y reinicia el servicio sin bloquearse.
+
 ## [0.4.1] - 2026-12-10
 
 ### Correcciones

@@ -72,6 +72,7 @@ export default function App() {
   const [monitors, setMonitors] = useState<Monitor[]>([]);
   const [original, setOriginal] = useState<Monitor[]>([]);
   const originalRef = useRef<Monitor[]>([]);
+  const hyprDown = useRef(false); // la pantalla "Hyprland no está en ejecución" está visible
   const [selected, setSelected] = useState<number | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [toast, setToast] = useState<{ msg: string; kind: "ok" | "error" } | null>(null);
@@ -161,6 +162,11 @@ export default function App() {
       // Capturar el estado anterior ANTES: el actualizador de setMonitors se ejecuta más
       // tarde, cuando originalRef ya apunta a `next`.
       const prev = originalRef.current;
+      if (hyprDown.current) {
+        // Hyprland ha vuelto: salir de la pantalla de error sin esperar a "Reintentar".
+        setError(null);
+        refreshSys();
+      }
       setMonitors((cur) => merge(cur, prev, next));
       setOriginal(next);
       originalRef.current = next;
@@ -171,7 +177,7 @@ export default function App() {
     return () => {
       un.then((f) => f());
     };
-  }, []);
+  }, [refreshSys]);
 
   // El backend revierte solo si no se confirma a tiempo.
   useEffect(() => {
@@ -407,7 +413,9 @@ export default function App() {
 
   const current = monitors.find((m) => m.id === selected) ?? null;
 
-  if (sysInfo?.hyprlandRunning === false || (error && isNoHyprland(error))) {
+  const noHyprland = sysInfo?.hyprlandRunning === false || (!!error && isNoHyprland(error));
+  hyprDown.current = noHyprland;
+  if (noHyprland) {
     return (
       <div className="app">
         <NoHyprland onRetry={retry} busy={retrying} />
@@ -567,6 +575,7 @@ export default function App() {
         <WhatsNew
           mode="update"
           entries={whatsNew}
+          all={changelog}
           onClose={() => {
             markSeen(localStorage, pkg.version);
             setWhatsNew(null);

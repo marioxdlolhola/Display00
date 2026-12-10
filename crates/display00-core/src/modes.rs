@@ -86,7 +86,8 @@ pub fn parse_modeline(s: &str) -> Option<(u32, u32, f64)> {
     let f: Vec<&str> = s.strip_prefix("modeline")?.split_whitespace().collect();
     let num = |i: usize| f.get(i)?.parse::<f64>().ok();
     let (clock, w, htotal, h, vtotal) = (num(0)?, num(1)?, num(4)?, num(5)?, num(8)?);
-    Some((w as u32, h as u32, clock * 1e6 / (htotal * vtotal)))
+    let hz = clock * 1e6 / (htotal * vtotal);
+    hz.is_finite().then_some((w as u32, h as u32, hz))
 }
 
 /// Modo que se escribe en la regla de Hyprland para este monitor.

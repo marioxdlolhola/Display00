@@ -65,13 +65,19 @@ fn glob_match(p: &[char], s: &[char]) -> bool {
 }
 
 /// Expande una ruta de `source =` (`~`, `$HOME`, relativa a la carpeta, globs simples).
-fn expand_conf(raw: &str, dir: &Path) -> Vec<PathBuf> {
+fn expand_conf(raw: &str, dir: &Path, vars: &[(String, String)]) -> Vec<PathBuf> {
     let raw = raw.split(" #").next().unwrap_or(raw).trim();
     let home = std::env::var("HOME").unwrap_or_default();
-    let s = raw
-        .replace("${HOME}", &home)
-        .replace("$HOME", &home)
-        .replacen('~', &home, usize::from(raw.starts_with('~')));
+    // Variables de la propia config (`$configs = ~/.config/hypr`), las de nombre más
+    // largo primero para que `$a` no pise a `$ab`.
+    let mut vars: Vec<&(String, String)> = vars.iter().collect();
+    vars.sort_by_key(|(n, _)| std::cmp::Reverse(n.len()));
+    let mut s = raw.to_string();
+    for (n, v) in vars {
+        s = s.replace(&format!("${n}"), v);
+    }
+    let s = s.replace("${HOME}", &home).replace("$HOME", &home);
+    let s = s.replacen('~', &home, usize::from(s.starts_with('~')));
     let p = if Path::new(&s).is_absolute() {
         PathBuf::from(s)
     } else {
@@ -134,8 +140,22 @@ fn lua_target(arg: &str, dir: &Path, is_require: bool) -> PathBuf {
     }
 }
 
+/// Llamada `hl.monitor(...)` / `hl.monitor{...}` en una línea: (columna, apertura, cierre).
+pub(crate) fn lua_monitor_call(line: &str) -> Option<(usize, char, char)> {
+    let mut from = 0;
+    while let Some(i) = line[from..].find("hl.monitor") {
+        let col = from + i;
+        match line[col + "hl.monitor".len()..].trim_start().chars().next() {
+            Some('(') => return Some((col, '(', ')')),
+            Some('{') => return Some((col, '{', '}')),
+            _ => from = col + 1,
+        }
+    }
+    None
+}
+
 /// Línea (índice) donde se cierran los delimitadores abiertos desde `col` en `start`.
-fn block_end(
+pub(crate) fn block_end(
     lines: &[&str],
     start: usize,
     col: usize,
@@ -183,6 +203,8 @@ struct Walk {
     conflicts: Vec<Conflict>,
     /// Líneas (fichero, índice) que cargan el fichero de Display00.
     own_includes: Vec<(PathBuf, usize)>,
+    /// Variables `$nombre = valor` de la config clásica.
+    vars: Vec<(String, String)>,
 }
 
 impl Walk {
@@ -194,6 +216,7 @@ impl Walk {
             files: vec![],
             conflicts: vec![],
             own_includes: vec![],
+            vars: vec![],
         };
         let lua = dir.join("hyprland.lua");
         let main = if lua.exists() {
@@ -228,11 +251,10 @@ impl Walk {
                 continue;
             }
             if lua {
-                if let Some(col) = line
-                    .find("hl.monitor(")
-                    .filter(|c| !line[..*c].contains(cmt))
+                if let Some((col, open, close)) =
+                    lua_monitor_call(line).filter(|(c, ..)| !line[..*c].contains(cmt))
                 {
-                    end = block_end(&lines, i, col, '(', close, cmt);
+                    end = block_end(&lines, i, col, open, close, cmt);
                     kind = Some(ConflictKind::LuaMonitor);
                 } else if let Some(arg) = lua_include_arg(t) {
                     let req = t.contains("require");
@@ -241,6 +263,9 @@ impl Walk {
                         kind = Some(k);
                     }
                 }
+            } else if let Some((n, v)) = t.strip_prefix('$').and_then(|d| d.split_once('=')) {
+                let v = v.split(" #").next().unwrap_or(v).trim();
+                self.vars.push((n.trim().to_string(), v.to_string()));
             } else if let Some(v) = t
                 .strip_prefix("monitor")
                 .map(str::trim_start)
@@ -261,9 +286,9 @@ impl Walk {
                 .and_then(|v| v.strip_prefix('='))
             {
                 let here = path.parent().unwrap_or(&self.dir);
-                let mut targets = expand_conf(p, here);
+                let mut targets = expand_conf(p, here, &self.vars);
                 if targets.len() == 1 && !targets[0].exists() {
-                    targets = expand_conf(p, &self.dir);
+                    targets = expand_conf(p, &self.dir, &self.vars);
                 }
                 kind = self.include(path, i, &targets, depth);
             }
@@ -386,17 +411,18 @@ fn commit(edits: Vec<Edit>, backup: bool) -> Result<Vec<PathBuf>, String> {
             let original = std::fs::read_to_string(&real)
                 .map_err(|err| format!("No se pudo leer {}: {err}", e.path.display()))?;
             if backup {
-                let mut b = e.path.clone().into_os_string();
-                b.push(format!(".display00-bak-{ts}"));
-                let b = PathBuf::from(b);
-                if !b.exists() {
-                    std::fs::write(&b, &original).map_err(|err| {
-                        format!("No se pudo crear la copia de {}: {err}", e.path.display())
-                    })?;
-                }
+                let b = crate::config::write_backup(
+                    &e.path,
+                    &format!(".display00-bak-{ts}"),
+                    &original,
+                    true,
+                )
+                .map_err(|err| {
+                    format!("No se pudo crear la copia de {}: {err}", e.path.display())
+                })?;
                 backups.push(b);
             }
-            std::fs::write(&real, &e.content)
+            crate::config::write_atomic(&real, &e.content)
                 .map_err(|err| format!("No se pudo escribir {}: {err}", e.path.display()))?;
             done.push((real, original));
         }
@@ -404,7 +430,7 @@ fn commit(edits: Vec<Edit>, backup: bool) -> Result<Vec<PathBuf>, String> {
     })();
     if let Err(err) = result {
         for (real, original) in done {
-            let _ = std::fs::write(real, original);
+            let _ = crate::config::write_atomic(&real, &original);
         }
         return Err(err);
     }
@@ -420,7 +446,8 @@ fn standalone(c: &Conflict) -> bool {
     let first = c.text.lines().next().unwrap_or("");
     let last = c.text.lines().last().unwrap_or("");
     let last = last.split("--").next().unwrap_or(last).trim();
-    first.trim_start().starts_with("hl.monitor(") && last.trim_end_matches(';').ends_with(')')
+    first.trim_start().starts_with("hl.monitor")
+        && (last.trim_end_matches(';').ends_with(')') || last.trim_end_matches(';').ends_with('}'))
 }
 
 /// Calcula los cambios de `disable_in` sin escribir nada.
@@ -554,6 +581,12 @@ pub(crate) fn reenable_include_in(config_dir: &Path) -> Result<bool, String> {
     let found = !edits.is_empty();
     commit(edits, false)?;
     Ok(found)
+}
+
+/// ¿Alguna línea activa de la config (incluidos los ficheros que carga, con variables y
+/// rutas relativas) carga el fichero de monitores de Display00?
+pub(crate) fn has_own_include(config_dir: &Path) -> bool {
+    !Walk::run(config_dir).own_includes.is_empty()
 }
 
 pub fn scan() -> Result<Vec<Conflict>, String> {
@@ -749,5 +782,33 @@ hl.monitor({\n  output = \"eDP-1\", -- (x)\n  mode = \"preferred\",\n})\n";
         assert_eq!(r(&d, "hyprland.lua"), main);
         // Solo la línea completa sí se puede.
         assert!(validate_disable(&c[1..]).is_ok());
+    }
+
+    #[test]
+    fn variables_y_lua_sin_parentesis() {
+        let d = tmp("vars");
+        w(
+            &d,
+            "hyprland.conf",
+            "$cfg = ~/x\nsource = $cfg/monitors.conf # nota\n",
+        );
+        assert!(
+            scan_in(&d)
+                .unwrap()
+                .iter()
+                .all(|c| c.kind == ConflictKind::SourceMonitors)
+        );
+        let d = tmp("vars2");
+        w(
+            &d,
+            "hyprland.conf",
+            "$c = .\nsource = $c/monitors.conf # n\n",
+        );
+        assert!(crate::config::include_status_in(&d).included);
+        let d = tmp("luabr");
+        w(&d, "hyprland.lua", "hl.monitor{\n output = \"A\" }\n");
+        let c = scan_in(&d).unwrap();
+        assert_eq!((c.len(), c[0].end_line), (1, 2));
+        assert!(validate_disable(&c).is_ok());
     }
 }

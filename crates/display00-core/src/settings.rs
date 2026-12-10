@@ -26,6 +26,9 @@ pub struct Settings {
     pub lock_command: String,
     /// Actualizarse automáticamente a las versiones nuevas.
     pub auto_update: bool,
+    /// Claves desconocidas (de una versión más nueva): se conservan al guardar.
+    #[serde(flatten)]
+    pub extra: serde_json::Map<String, serde_json::Value>,
 }
 
 impl Default for Settings {
@@ -36,12 +39,14 @@ impl Default for Settings {
             lock_on_lid_close: true,
             lock_command: "loginctl lock-session".into(),
             auto_update: true,
+            extra: serde_json::Map::new(),
         }
     }
 }
 
 fn path() -> PathBuf {
     let base = std::env::var_os("XDG_CONFIG_HOME")
+        .filter(|v| !v.is_empty())
         .map(PathBuf::from)
         .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".config")))
         .unwrap_or_default();
@@ -76,6 +81,7 @@ impl Settings {
         let parsed: Option<Self> = std::fs::read_to_string(&p)
             .ok()
             .and_then(|s| serde_json::from_str(&s).ok());
+        let parsed = parsed.map(Self::normalized);
         let value = match (parsed, stamp) {
             (Some(v), _) => v,
             (None, Some(_)) => cache.as_ref().map(|(_, v)| v.clone()).unwrap_or_default(),
@@ -85,12 +91,43 @@ impl Settings {
         value
     }
 
+    /// Un comando de bloqueo vacío vuelve al valor por defecto.
+    fn normalized(mut self) -> Self {
+        if self.lock_command.trim().is_empty() {
+            self.lock_command = Self::default().lock_command;
+        }
+        self
+    }
+
     pub fn save(&self) -> Result<(), String> {
         let p = path();
         std::fs::create_dir_all(p.parent().unwrap()).map_err(|e| e.to_string())?;
         let json = serde_json::to_string_pretty(self).map_err(|e| e.to_string())?;
-        let tmp = p.with_extension("json.new");
+        // Nombre temporal propio: la app y el daemon pueden guardar a la vez.
+        let tmp = p.with_extension(format!("json.{}.new", std::process::id()));
         std::fs::write(&tmp, json).map_err(|e| e.to_string())?;
-        std::fs::rename(tmp, p).map_err(|e| e.to_string())
+        std::fs::rename(&tmp, p).map_err(|e| {
+            let _ = std::fs::remove_file(&tmp);
+            e.to_string()
+        })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn conserva_claves_desconocidas() {
+        let s: Settings = serde_json::from_str(r#"{"lidMode":true,"futuro":{"a":1}}"#).unwrap();
+        let out = serde_json::to_string(&s).unwrap();
+        assert!(out.contains(r#""futuro":{"a":1}"#), "{out}");
+        assert!(out.contains(r#""lidMode":true"#));
+    }
+
+    #[test]
+    fn comando_vacio_vuelve_al_defecto() {
+        let s: Settings = serde_json::from_str(r#"{"lockCommand":"  "}"#).unwrap();
+        assert_eq!(s.normalized().lock_command, "loginctl lock-session");
     }
 }

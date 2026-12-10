@@ -209,6 +209,7 @@ pub fn unit_file(exec: &Path) -> String {
         "[Unit]
 Description=Display00: autoconfiguración de monitores y modo tapa (Hyprland)
 After=graphical-session.target
+StartLimitIntervalSec=0
 
 [Service]
 Type=simple
@@ -220,8 +221,18 @@ RestartSec=2
 [Install]
 WantedBy=default.target
 ",
-        exec.display()
+        exec_arg(exec)
     )
+}
+
+/// Ruta para `ExecStart=`: systemd separa por espacios y expande `%`.
+fn exec_arg(exec: &Path) -> String {
+    let e = exec.display().to_string().replace('%', "%%");
+    if e.contains(char::is_whitespace) {
+        format!("\"{e}\"")
+    } else {
+        e
+    }
 }
 
 /// Entrada de autoarranque XDG para el daemon en `exec`.
@@ -310,7 +321,38 @@ fn write_if_changed(path: &Path, text: &str) -> Result<bool, String> {
 // Activar / desactivar
 // ---------------------------------------------------------------------------
 
+/// ¿Es `text` una unidad de usuario generada por nosotros (y no de otro ni del store de
+/// Nix) que tapa a la del paquete? Solo entonces se elimina.
+fn is_stale_override(text: &str, nix_store: bool) -> bool {
+    !nix_store && text.lines().any(|l| l.trim() == UNIT_MARK_LINE)
+}
+
+/// Línea `Description` de las unidades que genera Display00 (`unit_file`, `install.sh`).
+const UNIT_MARK_LINE: &str =
+    "Description=Display00: autoconfiguración de monitores y modo tapa (Hyprland)";
+
+/// Quita la unidad de usuario nuestra que oculta a la del paquete. `true` si la quitó.
+fn remove_stale_override() -> bool {
+    let p = unit_path();
+    let Ok(text) = std::fs::read_to_string(&p) else {
+        return false;
+    };
+    let nix = std::fs::canonicalize(&p).is_ok_and(|r| r.starts_with("/nix/store"));
+    if !is_stale_override(&text, nix) {
+        return false;
+    }
+    std::fs::remove_file(&p).is_ok()
+}
+
 fn enable_managed() -> Result<(), String> {
+    // Una unidad nuestra en ~/.config (AppImage/install.sh previos) tiene prioridad sobre la
+    // del paquete y dejaría ejecutándose un binario viejo: se retira y se reinicia.
+    if remove_stale_override() {
+        systemctl(&["daemon-reload"])?;
+        systemctl(&["enable", UNIT]).ok();
+        systemctl(&["restart", UNIT])?;
+        return Ok(());
+    }
     if is_active() && is_enabled() {
         return Ok(());
     }
@@ -442,11 +484,43 @@ mod tests {
         assert!(u.contains("ExecStart=/usr/bin/display00d\n"));
         for k in [
             "Restart=always",
+            "StartLimitIntervalSec=0",
             "KillMode=process",
             "WantedBy=default.target",
         ] {
             assert!(u.contains(k), "{k}");
         }
+    }
+
+    #[test]
+    fn unidad_ajena_o_nix_no_se_toca() {
+        let ours = unit_file(Path::new("/x/display00d"));
+        assert!(is_stale_override(&ours, false));
+        assert!(!is_stale_override(&ours, true));
+        assert!(!is_stale_override("[Unit]\nDescription=Otra cosa\n", false));
+    }
+
+    #[test]
+    fn unidad_generada_igual_a_la_del_paquete() {
+        let pkg = include_str!("../../../packaging/systemd/display00d.service");
+        assert_eq!(pkg, unit_file(Path::new("/usr/bin/display00d")));
+    }
+
+    #[test]
+    fn install_sh_genera_la_misma_unidad() {
+        let sh = include_str!("../../../scripts/install.sh");
+        // El script solo sustituye ExecStart (comillas si hay espacios, % escapado).
+        assert!(sh.contains(r#"[[ $exe == *[[:space:]]* ]] && exe="\"$exe\"""#));
+        assert!(sh.contains(r#"exe="${PREFIX//%/%%}/bin/display00d""#));
+    }
+
+    #[test]
+    fn unidad_con_espacios_y_porcentaje() {
+        let u = unit_file(Path::new("/home/a b/100%/display00d"));
+        assert!(
+            u.contains("ExecStart=\"/home/a b/100%%/display00d\"\n"),
+            "{u}"
+        );
     }
 
     #[test]

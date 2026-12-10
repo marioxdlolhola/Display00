@@ -11,6 +11,14 @@ jobs:
     runs-on: ubuntu-22.04
     steps:
       - uses: actions/checkout@v4
+      - name: Tag matches the app version
+        run: |
+          # A tag newer than the built version would make every install "update" forever.
+          V="${GITHUB_REF_NAME#v}"; V="${V%%-*}"
+          for f in Cargo.toml src-tauri/tauri.conf.json package.json; do
+            grep -m1 -E '"?version"?[[:space:]]*[:=][[:space:]]*"' "$f" | grep -q "\"$V\"" \
+              || { echo "::error title=Version mismatch::$f version does not match tag $GITHUB_REF_NAME"; exit 1; }
+          done
       - name: System deps
         run: |
           sudo apt-get update
@@ -92,3 +100,11 @@ jobs:
         with:
           files: out/*
           body_path: release-notes.md
+          # Draft until every asset (incl. SHA256SUMS.minisig) is uploaded: updaters query
+          # /releases/latest, which never lists drafts.
+          draft: true
+          prerelease: ${{ contains(github.ref_name, '-') }}
+      - name: Publish release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release edit "$GITHUB_REF_NAME" --draft=false --repo "$GITHUB_REPOSITORY"

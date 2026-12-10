@@ -59,6 +59,12 @@ confirm() {
   local r; read -r -p "$1 [y/N] " r || return 1
   [[ $r =~ ^[Yy] ]]
 }
+# Atomic install of a binary: copy next to the target, then rename over it (a kill or a
+# full disk never leaves a truncated executable; running processes keep the old inode).
+install_bin() {
+  $SUDO install -Dm755 "$1" "$2.new.$$"
+  $SUDO mv -f "$2.new.$$" "$2"
+}
 as_root() { if ((EUID == 0)); then "$@"; else sudo "$@"; fi; }
 
 ICON_SIZES=(32 64 128)
@@ -70,6 +76,17 @@ uninstall() {
     ((SYSTEM)) && as_root systemctl --global disable display00d.service 2>/dev/null || true
   fi
   rm -f "$AUTOSTART"
+  # Daemon started without systemd (pid file) or copied by the app.
+  local pidf="${XDG_RUNTIME_DIR:-/tmp}/display00d.pid" pid
+  if [[ -r $pidf ]] && pid=$(<"$pidf") && [[ $pid =~ ^[0-9]+$ ]] \
+     && [[ $(cat "/proc/$pid/comm" 2>/dev/null) == display00d ]]; then
+    kill "$pid" 2>/dev/null || true
+  fi
+  rm -f "$pidf"
+  rm -f "$HOME/.local/share/display00/display00d" "$HOME/.local/share/display00/display00d.new" \
+    "$HOME/.config/systemd/user/display00d.service"
+  rmdir "$HOME/.local/share/display00" 2>/dev/null || true
+  rm -rf "$HOME/.cache/display00" "${XDG_STATE_HOME:-$HOME/.local/state}/display00"
   $SUDO rm -f "$PREFIX/bin/display00" "$PREFIX/bin/display00d" \
     "$PREFIX/share/applications/display00.desktop" \
     "$PREFIX/share/icons/hicolor/scalable/apps/display00.svg" \
@@ -182,7 +199,7 @@ warn_path() {
 if [[ -n $APPIMAGE_SRC ]]; then
   [[ -f $APPIMAGE_SRC ]] || { echo "AppImage not found: $APPIMAGE_SRC" >&2; exit 1; }
   say "Installing AppImage to $PREFIX"
-  $SUDO install -Dm755 "$APPIMAGE_SRC" "$PREFIX/bin/display00"
+  install_bin "$APPIMAGE_SRC" "$PREFIX/bin/display00"
   $SUDO install -Dm644 "$DESKTOP_SRC" "$PREFIX/share/applications/display00.desktop"
   $SUDO install -Dm644 "$SVG_SRC" "$PREFIX/share/icons/hicolor/scalable/apps/display00.svg"
   $SUDO install -Dm644 "$ICON_DIR/icon.png" "$PREFIX/share/icons/hicolor/512x512/apps/display00.png"
@@ -201,8 +218,8 @@ if [[ -n $APPIMAGE_SRC ]]; then
 fi
 
 say "Installing to $PREFIX"
-$SUDO install -Dm755 "$BIN_DIR/display00" "$PREFIX/bin/display00"
-$SUDO install -Dm755 "$BIN_DIR/display00d" "$PREFIX/bin/display00d"
+install_bin "$BIN_DIR/display00" "$PREFIX/bin/display00"
+install_bin "$BIN_DIR/display00d" "$PREFIX/bin/display00d"
 $SUDO install -Dm644 "$DESKTOP_SRC" "$PREFIX/share/applications/display00.desktop"
 $SUDO install -Dm644 "$SVG_SRC" "$PREFIX/share/icons/hicolor/scalable/apps/display00.svg"
 for s in "${ICON_SIZES[@]}"; do
@@ -212,8 +229,15 @@ $SUDO install -Dm644 "$ICON_DIR/icon.png" "$PREFIX/share/icons/hicolor/512x512/a
 $SUDO install -Dm644 "$UNIT_SRC" "$PREFIX/share/display00/display00d.service"
 # Unit with the right ExecStart for this prefix; the app only enables/disables it.
 $SUDO mkdir -p "$UNITDIR"
-sed "s|^ExecStart=.*|ExecStart=$PREFIX/bin/display00d|" "$UNIT_SRC" \
-  | $SUDO tee "$UNITDIR/display00d.service" >/dev/null
+while IFS= read -r line || [[ -n $line ]]; do
+  if [[ $line == ExecStart=* ]]; then
+    exe="${PREFIX//%/%%}/bin/display00d"
+    # Same text as service::unit_file() (a Rust test compares them).
+    [[ $exe == *[[:space:]]* ]] && exe="\"$exe\""
+    line="ExecStart=$exe"
+  fi
+  printf '%s\n' "$line"
+done < "$UNIT_SRC" | $SUDO tee "$UNITDIR/display00d.service" >/dev/null
 
 have gtk-update-icon-cache && $SUDO gtk-update-icon-cache -qtf "$PREFIX/share/icons/hicolor" 2>/dev/null || true
 have update-desktop-database && $SUDO update-desktop-database -q "$PREFIX/share/applications" 2>/dev/null || true
@@ -224,21 +248,25 @@ enable_service() {
     if ((SYSTEM)); then as_root systemctl --global enable display00d.service || true; fi
     systemctl --user daemon-reload 2>/dev/null || true
     if ((SYSTEM)); then
-      systemctl --user restart display00d.service 2>/dev/null || true
+      systemctl --user restart --no-block display00d.service 2>/dev/null || true
     else
       systemctl --user enable display00d.service 2>/dev/null || true
-      systemctl --user restart display00d.service 2>/dev/null \
+      # --no-block: when the daemon updates itself this runs inside its cgroup and the
+      # restart would otherwise kill our parent while we still wait for the job.
+      systemctl --user restart --no-block display00d.service 2>/dev/null \
         || say "Could not start the user service now; it will start at next login."
     fi
     return 0
   fi
   say "systemd not available: writing XDG autostart entry"
   mkdir -p "$(dirname "$AUTOSTART")"
+  local AUTOSTART_EXEC="$PREFIX/bin/display00d"
+  [[ $AUTOSTART_EXEC == *" "* ]] && AUTOSTART_EXEC="\"$AUTOSTART_EXEC\""
   cat > "$AUTOSTART" <<EOF2
 [Desktop Entry]
 Type=Application
 Name=Display00 daemon
-Exec=$PREFIX/bin/display00d
+Exec=$AUTOSTART_EXEC
 X-GNOME-Autostart-enabled=true
 NoDisplay=true
 EOF2

@@ -1,4 +1,5 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
+import { confirmKeyAction } from "../lib/keys";
 import "./dialogs.css";
 
 interface Props {
@@ -18,14 +19,21 @@ export function ConfirmDialog({ seconds, onKeep, onRevert }: Props) {
     return () => clearInterval(t);
   }, []);
 
+  const done = useRef(false); // una sola decisión, aunque se pulse varias veces
+  const decide = useRef({ onKeep, onRevert });
+  decide.current = { onKeep, onRevert };
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
-      if (e.key === "Escape") onRevert();
-      if (e.key === "Enter") onKeep();
+      const a = confirmKeyAction(e.key, (e.target as HTMLElement | null)?.tagName ?? "", e.repeat);
+      if (!a || done.current) return;
+      e.preventDefault();
+      done.current = true;
+      if (a === "keep") decide.current.onKeep();
+      else decide.current.onRevert();
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [onKeep, onRevert]);
+  }, []);
 
   return (
     <div className="dlg-backdrop" role="alertdialog" aria-modal="true" aria-labelledby="cfm-title">
@@ -51,8 +59,8 @@ export function ConfirmDialog({ seconds, onKeep, onRevert }: Props) {
             <kbd>Intro</kbd> mantener · <kbd>Esc</kbd> revertir
           </span>
           <span className="spacer" />
-          <button onClick={onRevert}>Revertir</button>
-          <button className="primary" autoFocus onClick={onKeep}>
+          <button onClick={() => !done.current && ((done.current = true), onRevert())}>Revertir</button>
+          <button className="primary" autoFocus onClick={() => !done.current && ((done.current = true), onKeep())}>
             Mantener cambios
           </button>
         </div>

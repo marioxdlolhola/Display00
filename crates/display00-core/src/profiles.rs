@@ -85,6 +85,10 @@ pub struct Db {
     pub profiles: BTreeMap<String, BTreeMap<String, Placement>>,
 }
 
+fn tmp_path(p: &std::path::Path) -> PathBuf {
+    p.with_extension(format!("json.{}.new", std::process::id()))
+}
+
 fn path() -> PathBuf {
     std::env::var_os("XDG_CONFIG_HOME")
         .map(PathBuf::from)
@@ -119,7 +123,8 @@ impl Db {
         let p = path();
         std::fs::create_dir_all(p.parent().unwrap()).map_err(|e| e.to_string())?;
         let json = serde_json::to_string_pretty(self).map_err(|e| e.to_string())?;
-        let tmp = p.with_extension("json.new");
+        // Nombre propio por proceso: la app y el daemon pueden guardar a la vez.
+        let tmp = tmp_path(&p);
         std::fs::write(&tmp, json).map_err(|e| e.to_string())?;
         std::fs::rename(tmp, p).map_err(|e| e.to_string())
     }
@@ -619,6 +624,34 @@ mod tests {
     }
 
     #[test]
+    fn la_marca_pendiente_caduca_y_el_temporal_es_por_proceso() {
+        let f = std::env::temp_dir().join(format!("d00-pend-{}", std::process::id()));
+        let _ = std::fs::remove_file(&f);
+        assert!(!marker_fresh(&f));
+        std::fs::write(&f, b"1").unwrap();
+        assert!(marker_fresh(&f));
+        let _ = std::fs::remove_file(&f);
+        let t = tmp_path(std::path::Path::new("/x/monitors.json"));
+        assert!(
+            t.to_string_lossy()
+                .contains(&std::process::id().to_string())
+        );
+    }
+
+    #[test]
+    fn marca_caducada_tras_verse_fresca_es_prueba_abandonada() {
+        let ttl = PENDING_TTL;
+        assert_eq!(marker_of(None), Marker::Absent);
+        assert_eq!(marker_of(Some(ttl / 2)), Marker::Fresh);
+        assert_eq!(marker_of(Some(ttl)), Marker::Stale);
+        assert!(trial_abandoned(true, Marker::Stale));
+        // Quitada (confirmar/revertir) o caducada de antes de arrancar: nada que deshacer.
+        assert!(!trial_abandoned(true, Marker::Absent));
+        assert!(!trial_abandoned(false, Marker::Stale));
+        assert!(!trial_abandoned(true, Marker::Fresh));
+    }
+
+    #[test]
     fn ignora_salidas_virtuales() {
         let h = mon("HEADLESS-1", "", 1920, 1080, 60.0, 0, &[]);
         assert!(physical(&[laptop(0), h]).len() == 1);
@@ -643,10 +676,41 @@ pub fn mark_pending(on: bool) {
     }
 }
 
-fn pending_active() -> bool {
-    std::fs::metadata(pending_marker())
-        .and_then(|m| m.modified())
-        .is_ok_and(|t| t.elapsed().is_ok_and(|e| e < Duration::from_secs(30)))
+/// Antigüedad máxima de la marca para considerar el cambio aún en prueba. Debe superar con
+/// holgura la prueba de la app (15 s + aplicar/revertir, con hasta 10 s por llamada a
+/// hyprctl); la app además renueva la marca al terminar de aplicar.
+const PENDING_TTL: Duration = Duration::from_secs(90);
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Marker {
+    Absent,
+    Fresh,
+    /// Existe pero caducó sin que nadie la quitara (la app murió durante la prueba).
+    Stale,
+}
+
+fn marker_of(age: Option<Duration>) -> Marker {
+    match age {
+        None => Marker::Absent,
+        Some(a) if a < PENDING_TTL => Marker::Fresh,
+        Some(_) => Marker::Stale,
+    }
+}
+
+fn marker_age(p: &std::path::Path) -> Option<Duration> {
+    let m = std::fs::metadata(p).ok()?;
+    // Un reloj en el futuro cuenta como recién escrita.
+    Some(m.modified().ok()?.elapsed().unwrap_or_default())
+}
+
+/// ¿Se ha abandonado una prueba? (se vio fresca y ahora está caducada, no quitada)
+fn trial_abandoned(seen_fresh: bool, now: Marker) -> bool {
+    seen_fresh && now == Marker::Stale
+}
+
+#[cfg(test)]
+fn marker_fresh(p: &std::path::Path) -> bool {
+    marker_of(marker_age(p)) == Marker::Fresh
 }
 
 /// Tiempo que un estado distinto del recordado debe mantenerse para aprenderlo.
@@ -673,6 +737,8 @@ pub struct AutoConfig {
     lid_closed: Option<bool>,
     /// Intentos de aplicar por huella (deseado+vivo); se vacía cuando no queda nada por aplicar.
     attempts: HashMap<String, u32>,
+    /// Se vio la marca de cambio pendiente fresca (para detectar que caduque sin quitarse).
+    pending_seen: bool,
 }
 
 /// Huella de un intento de aplicar: lo deseado frente a lo que había en vivo.
@@ -786,12 +852,7 @@ impl AutoConfig {
         let transient = phys
             .iter()
             .any(|(_, m)| !m.disabled && (m.width == 0 || m.height == 0));
-        if skip_internal
-            || self.lid_closed == Some(true)
-            || !settled
-            || transient
-            || pending_active()
-        {
+        if skip_internal || self.lid_closed == Some(true) || !settled || transient {
             self.diverged = None;
             return;
         }
@@ -860,6 +921,26 @@ impl AutoConfig {
         hypr: &crate::ipc::Hyprland,
         skip_internal: bool,
     ) -> Result<bool, String> {
+        // La app está probando un cambio: ni reaplicar el perfil (una recarga de Hyprland,
+        // que en Lua provoca cada aplicación, lo desharía) ni aprender. Al terminar,
+        // `last` sigue siendo distinto del actual si hizo falta replanificar.
+        let marker = marker_of(marker_age(&pending_marker()));
+        if trial_abandoned(self.pending_seen, marker) {
+            // La app murió durante la prueba y nadie la confirmó ni revirtió: se vuelve a
+            // lo recordado (sin aprender el estado de prueba), acotado por MAX_ATTEMPTS.
+            clamshell::log("cambio sin confirmar abandonado: se restaura lo recordado");
+            let _ = std::fs::remove_file(pending_marker());
+            self.pending_seen = false;
+            self.last = None;
+            self.diverged = None;
+            self.settle_until = None;
+        } else if marker == Marker::Fresh {
+            self.pending_seen = true;
+            self.diverged = None;
+            return Ok(false);
+        } else {
+            self.pending_seen = false;
+        }
         let monitors = hypr.monitors()?;
         let phys = physical(&monitors);
         let mut ids: Vec<String> = phys.iter().map(|(id, _)| id.clone()).collect();
@@ -953,7 +1034,10 @@ impl AutoConfig {
                 key(&physical(&monitors)),
                 to_apply.len()
             ));
-            config::apply_partial(hypr, &to_apply)?;
+            if let Err(e) = config::apply_partial(hypr, &to_apply) {
+                self.last = previous; // reintentar en el siguiente ciclo (acotado por MAX_ATTEMPTS)
+                return Err(e);
+            }
         }
         db.save()?;
         self.settle();

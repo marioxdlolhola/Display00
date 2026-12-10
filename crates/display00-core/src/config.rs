@@ -5,7 +5,7 @@ use std::path::{Path, PathBuf};
 use serde::Serialize;
 
 use crate::clamshell;
-use crate::ipc::{Flavor, Hyprland, MonitorCmd, config_dir, detect_flavor};
+use crate::ipc::{Flavor, Hyprland, MonitorCmd, config_dir, detect_flavor, lua_quote};
 use crate::monitor::Monitor;
 
 fn mode_or_preferred(m: &Monitor) -> String {
@@ -14,16 +14,20 @@ fn mode_or_preferred(m: &Monitor) -> String {
 
 /// Regla Lua de un monitor (Hyprland >= 0.55).
 pub fn lua_rule(m: &Monitor) -> String {
+    lua_rule_vrr(m, u8::from(m.vrr))
+}
+
+fn lua_rule_vrr(m: &Monitor, vrr: u8) -> String {
     if m.disabled {
         return format!(
-            "hl.monitor({{\n    output = {:?},\n    disabled = true\n}})\n",
-            m.output_id()
+            "hl.monitor({{\n    output = {},\n    disabled = true\n}})\n",
+            lua_quote(&m.output_id())
         );
     }
     let mut s = format!(
-        "hl.monitor({{\n    output = {:?},\n    mode = {:?},\n    position = \"{}x{}\",\n    scale = {},\n",
-        m.output_id(),
-        mode_or_preferred(m),
+        "hl.monitor({{\n    output = {},\n    mode = {},\n    position = \"{}x{}\",\n    scale = {},\n",
+        lua_quote(&m.output_id()),
+        lua_quote(&mode_or_preferred(m)),
         m.x,
         m.y,
         trim_float(m.scale)
@@ -32,14 +36,18 @@ pub fn lua_rule(m: &Monitor) -> String {
         s.push_str(&format!("    transform = {},\n", m.transform));
     }
     if let Some(src) = &m.mirror {
-        s.push_str(&format!("    mirror = {src:?},\n"));
+        s.push_str(&format!("    mirror = {},\n", lua_quote(src)));
     }
-    s.push_str(&format!("    vrr = {}\n}})\n", u8::from(m.vrr)));
+    s.push_str(&format!("    vrr = {vrr}\n}})\n"));
     s
 }
 
 /// Argumento de `hyprctl keyword monitor` (la regla clásica sin `monitor=`).
 pub fn classic_keyword(m: &Monitor) -> String {
+    classic_keyword_vrr(m, u8::from(m.vrr))
+}
+
+fn classic_keyword_vrr(m: &Monitor, vrr: u8) -> String {
     if m.disabled {
         return format!("{},disable", m.output_id());
     }
@@ -56,13 +64,38 @@ pub fn classic_keyword(m: &Monitor) -> String {
         m.y,
         trim_float(m.scale),
         m.transform,
-        u8::from(m.vrr)
+        vrr
     )
 }
 
 /// Regla en formato clásico `hyprland.conf`.
 pub fn conf_rule(m: &Monitor) -> String {
     format!("monitor={}\n", classic_keyword(m))
+}
+
+/// Valor `vrr` (2 o 3: solo pantalla completa...) de la regla previa de un monitor. La
+/// app solo conoce si el VRR está activo ahora (bool), así que sin esto guardar
+/// reescribiría `vrr 2` como 0 o 1.
+fn previous_vrr(previous: &[(String, String)], m: &Monitor, lua: bool) -> Option<u8> {
+    let rule = previous
+        .iter()
+        .find(|(o, _)| *o == m.output_id() || *o == m.name)?;
+    let v = if lua {
+        let i = rule.1.find("vrr")?;
+        rule.1[i + 3..]
+            .trim_start()
+            .strip_prefix('=')?
+            .trim_start()
+            .chars()
+            .next()?
+    } else {
+        let mut it = rule.1.trim().split(',').map(str::trim);
+        it.find(|t| *t == "vrr")?;
+        it.next()?.chars().next()?
+    };
+    v.to_digit(10)
+        .filter(|d| matches!(d, 2 | 3))
+        .map(|d| d as u8)
 }
 
 fn cmd(m: &Monitor) -> MonitorCmd {
@@ -156,22 +189,75 @@ pub(crate) fn monitors_file(dir: &Path) -> PathBuf {
     }
 }
 
-/// Reglas `hl.monitor({...})` de un fichero Lua existente: (output, texto).
-fn lua_blocks(src: &str) -> Vec<(String, String)> {
-    let mut out = Vec::new();
-    let mut rest = src;
-    while let Some(start) = rest.find("hl.monitor(") {
-        let after = &rest[start..];
-        let Some(end) = after.find("})") else { break };
-        let block = &after[..end + 2];
-        if let Some(output) = block
-            .split("output")
-            .nth(1)
-            .and_then(|s| s.split('"').nth(1))
-        {
-            out.push((output.to_string(), format!("{block}\n")));
+/// Valor de cadena Lua (con escapes) que sigue a `output =` en un bloque.
+fn lua_output(block: &str) -> Option<String> {
+    let mut from = 0;
+    while let Some(i) = block[from..].find("output") {
+        let at = from + i;
+        from = at + 1;
+        let before = block[..at].chars().next_back();
+        if before.is_some_and(|c| c.is_alphanumeric() || c == '_' || c == '.') {
+            continue;
         }
-        rest = &after[end + 2..];
+        let rest = block[at + 6..].trim_start().strip_prefix('=')?.trim_start();
+        let quote = rest.chars().next().filter(|c| matches!(c, '"' | '\''))?;
+        let mut out = String::new();
+        let mut chars = rest[1..].chars().peekable();
+        while let Some(c) = chars.next() {
+            match c {
+                c if c == quote => return Some(out),
+                '\\' => match chars.next()? {
+                    'n' => out.push('\n'),
+                    'r' => out.push('\r'),
+                    't' => out.push('\t'),
+                    d if d.is_ascii_digit() => {
+                        let mut n = d.to_digit(10)?;
+                        for _ in 0..2 {
+                            match chars.peek().and_then(|c| c.to_digit(10)) {
+                                Some(v) => {
+                                    n = n * 10 + v;
+                                    chars.next();
+                                }
+                                None => break,
+                            }
+                        }
+                        out.push(char::from_u32(n)?);
+                    }
+                    o => out.push(o),
+                },
+                c => out.push(c),
+            }
+        }
+        return None;
+    }
+    None
+}
+
+/// Reglas `hl.monitor({...})` / `hl.monitor{...}` de un fichero Lua existente: (output,
+/// texto). Solo bloques que empiezan una línea (no comentados) y con el cierre buscado
+/// respetando cadenas, para que un `})` dentro de una descripción no corte la regla.
+fn lua_blocks(src: &str) -> Vec<(String, String)> {
+    let lines: Vec<&str> = src.split('\n').collect();
+    let mut out = Vec::new();
+    let mut i = 0;
+    while i < lines.len() {
+        let line = lines[i];
+        let Some((col, open, close)) =
+            crate::takeover::lua_monitor_call(line).filter(|(c, ..)| line[..*c].trim().is_empty())
+        else {
+            i += 1;
+            continue;
+        };
+        let end = crate::takeover::block_end(&lines, i, col, open, close, "--");
+        let text = lines[i..=end]
+            .iter()
+            .map(|l| l.trim_end_matches('\r'))
+            .collect::<Vec<_>>()
+            .join("\n");
+        if let Some(output) = lua_output(&text) {
+            out.push((output, format!("{}\n", text.trim_start())));
+        }
+        i = end + 1;
     }
     out
 }
@@ -241,18 +327,23 @@ fn conf_lines(src: &str) -> Vec<(String, String)> {
 /// monitores que ahora no están conectados (para no perderlas).
 pub fn render_file(monitors: &[Monitor], existing: &str, lua: bool) -> String {
     let current: Vec<String> = monitors.iter().map(Monitor::output_id).collect();
-    let mut s = String::from(if lua { HEADER_LUA } else { HEADER_CONF });
-    for m in monitors {
-        // Si el modo tapa tiene la interna desactivada, se guarda su configuración
-        // real para que no arranque apagada la próxima vez.
-        let m = &clamshell::effective(m);
-        s.push_str(&if lua { lua_rule(m) } else { conf_rule(m) });
-    }
     let previous = if lua {
         lua_blocks(existing)
     } else {
         conf_lines(existing)
     };
+    let mut s = String::from(if lua { HEADER_LUA } else { HEADER_CONF });
+    for m in monitors {
+        // Si el modo tapa tiene la interna desactivada, se guarda su configuración
+        // real para que no arranque apagada la próxima vez.
+        let m = &clamshell::effective(m);
+        let vrr = previous_vrr(&previous, m, lua).unwrap_or(u8::from(m.vrr));
+        s.push_str(&if lua {
+            lua_rule_vrr(m, vrr)
+        } else {
+            format!("monitor={}\n", classic_keyword_vrr(m, vrr))
+        });
+    }
     let kept: Vec<_> = previous
         .into_iter()
         // Se descarta si es de un monitor conectado, tanto por `desc:` como por nombre.
@@ -269,20 +360,98 @@ pub fn render_file(monitors: &[Monitor], existing: &str, lua: bool) -> String {
     s
 }
 
+// ---------------------------------------------------------------------------
+// Copias de seguridad (fuera de la carpeta de configuración, que puede ser un repo)
+// ---------------------------------------------------------------------------
+
+/// Carpeta de copias: `$DISPLAY00_BACKUP_DIR` (tests) o `~/.local/state/display00/backups`.
+pub(crate) fn backup_dir() -> PathBuf {
+    if let Some(d) = std::env::var_os("DISPLAY00_BACKUP_DIR") {
+        return PathBuf::from(d);
+    }
+    if cfg!(test) {
+        return std::env::temp_dir().join(format!("d00-backups-test-{}", std::process::id()));
+    }
+    std::env::var_os("XDG_STATE_HOME")
+        .filter(|v| !v.is_empty())
+        .map(PathBuf::from)
+        .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".local/state")))
+        .unwrap_or_else(|| PathBuf::from("/tmp"))
+        .join("display00")
+        .join("backups")
+}
+
+/// Ruta de la copia de `orig` con un sufijo (`.bak`, `.display00-orig`...): lleva la ruta
+/// real del original en el nombre (`/` → `%`), así que no choca con otros ficheros.
+pub(crate) fn backup_path(orig: &Path, suffix: &str) -> PathBuf {
+    let real = std::fs::canonicalize(orig).unwrap_or_else(|_| orig.to_path_buf());
+    let flat = real.to_string_lossy().replace('/', "%");
+    backup_dir().join(format!("{flat}{suffix}"))
+}
+
+/// Guarda una copia (crea la carpeta). Con `once`, no sobrescribe una existente.
+pub(crate) fn write_backup(
+    orig: &Path,
+    suffix: &str,
+    content: &str,
+    once: bool,
+) -> std::io::Result<PathBuf> {
+    let b = backup_path(orig, suffix);
+    std::fs::create_dir_all(b.parent().unwrap_or(Path::new(".")))?;
+    if !(once && b.exists()) {
+        write_atomic(&b, content)?;
+    }
+    Ok(b)
+}
+
+/// Copia `.bak` móvil + la primera versión anterior a Display00 (`.display00-orig`, una
+/// sola vez; se omite si el fichero ya lo generó Display00).
+fn backup_existing(path: &Path, existing: &str) -> Result<(), String> {
+    let err = |e: std::io::Error| format!("No se pudo crear la copia de seguridad: {e}");
+    write_backup(path, ".bak", existing, false).map_err(err)?;
+    if !existing.starts_with(HEADER_LUA.trim_end()) && !existing.starts_with(HEADER_CONF.trim_end())
+    {
+        write_backup(path, ".display00-orig", existing, true).map_err(err)?;
+    }
+    Ok(())
+}
+
+/// Escribe un fichero con temporal + `rename` en su carpeta (nunca queda a medias).
+/// Sigue los enlaces simbólicos (se escribe el fichero real, el enlace se conserva) y
+/// mantiene los permisos. Si no se puede crear el temporal (carpeta de solo lectura,
+/// montaje de un solo fichero...) escribe directamente.
+pub(crate) fn write_atomic(path: &Path, content: &str) -> std::io::Result<()> {
+    let real = std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
+    let name = real.file_name().and_then(|n| n.to_str()).unwrap_or("file");
+    let tmp = real.with_file_name(format!(".{name}.d00-tmp-{}", std::process::id()));
+    let attempt = || -> std::io::Result<()> {
+        std::fs::write(&tmp, content)?;
+        if let Ok(meta) = std::fs::metadata(&real) {
+            std::fs::set_permissions(&tmp, meta.permissions())?;
+        }
+        std::fs::rename(&tmp, &real)
+    };
+    attempt().or_else(|_| {
+        let _ = std::fs::remove_file(&tmp);
+        std::fs::write(&real, content)
+    })
+}
+
 /// Guarda la disposición (con copia `.bak` del fichero anterior). Devuelve la ruta.
 pub fn save(monitors: &[Monitor]) -> Result<PathBuf, String> {
     let path = target_file();
     let lua = path.extension().is_some_and(|e| e == "lua");
-    let existing = std::fs::read_to_string(&path).unwrap_or_default();
+    // Si existe pero no se puede leer, no se sobrescribe: se perderían las reglas previas.
+    let existing = match std::fs::read_to_string(&path) {
+        Ok(s) => s,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => String::new(),
+        Err(e) => return Err(format!("No se pudo leer {}: {e}", path.display())),
+    };
     if !existing.is_empty() {
-        std::fs::write(
-            path.with_extension(if lua { "lua.bak" } else { "conf.bak" }),
-            &existing,
-        )
-        .map_err(|e| format!("No se pudo crear la copia de seguridad: {e}"))?;
+        backup_existing(&path, &existing)?;
     }
     let content = render_file(monitors, &existing, lua);
-    std::fs::write(&path, content)
+    write_atomic(&path, &content)
         .map_err(|e| format!("No se pudo escribir {}: {e}", path.display()))?;
     Ok(path)
 }
@@ -355,7 +524,12 @@ fn source_path(line: &str) -> Option<&str> {
         .strip_prefix("source")?
         .trim_start()
         .strip_prefix('=')?;
-    Some(v.trim())
+    // Comentario al final de la línea (`source = x.conf # nota`).
+    let end = v
+        .char_indices()
+        .find(|&(i, c)| c == '#' && v[..i].ends_with([' ', '\t']))
+        .map_or(v.len(), |(i, _)| i);
+    Some(v[..end].trim())
 }
 
 /// Ficheros que carga una línea (un nivel de profundidad).
@@ -384,7 +558,10 @@ fn sourced_file(flavor: Flavor, line: &str, dir: &Path) -> Option<PathBuf> {
 fn is_included(flavor: Flavor, dir: &Path, main_src: &str, file: &Path) -> bool {
     let comment = if flavor == Flavor::Lua { "--" } else { "#" };
     let lines = code_lines(main_src, comment);
-    if lines.iter().any(|l| line_includes(flavor, l, file)) {
+    // Rutas con `$variables`, relativas a otro fichero, etc.: lo resuelve el recorrido
+    // de `takeover`.
+    if lines.iter().any(|l| line_includes(flavor, l, file)) || crate::takeover::has_own_include(dir)
+    {
         return true;
     }
     lines
@@ -462,10 +639,7 @@ pub fn add_include_in(dir: &Path) -> Result<(), String> {
     }
     let existing = std::fs::read_to_string(&st.main)
         .map_err(|e| format!("No se pudo leer {}: {e}", st.main.display()))?;
-    let mut bak = st.main.clone().into_os_string();
-    bak.push(".bak");
-    std::fs::write(&bak, &existing)
-        .map_err(|e| format!("No se pudo crear la copia de seguridad: {e}"))?;
+    backup_existing(&st.main, &existing)?;
     if !st.file.exists() {
         let header = if st.flavor == Flavor::Lua {
             HEADER_LUA
@@ -613,7 +787,9 @@ hl.monitor({
         add_include_in(&d).unwrap();
         assert!(include_status_in(&d).included);
         assert!(d.join("monitors.lua").exists());
-        assert!(d.join("hyprland.lua.bak").exists());
+        assert!(backup_path(&d.join("hyprland.lua"), ".bak").exists());
+        assert!(!d.join("hyprland.lua.bak").exists());
+        assert!(backup_path(&d.join("hyprland.lua"), ".display00-orig").exists());
         let n = std::fs::read_to_string(&main).unwrap().len();
         add_include_in(&d).unwrap(); // idempotente
         assert_eq!(std::fs::read_to_string(&main).unwrap().len(), n);
@@ -676,5 +852,18 @@ hl.monitor({
             err.contains("solo lectura") && err.contains(&st.line),
             "{err}"
         );
+    }
+
+    #[test]
+    fn conserva_vrr_2_y_3_de_la_regla_previa() {
+        let mut m = mon("DP-1", "AOC", 0);
+        m.vrr = false;
+        let lua = "hl.monitor({\n    output = \"desc:AOC\",\n    vrr = 2\n})\n";
+        assert!(render_file(&[m.clone()], lua, true).contains("vrr = 2\n"));
+        let conf = "monitor=desc:AOC,1920x1080@60,0x0,1,transform,0,vrr,3\n";
+        assert!(render_file(&[m.clone()], conf, false).contains("vrr,3"));
+        // vrr 1 previo: manda el estado actual.
+        m.vrr = false;
+        assert!(render_file(&[m], &lua.replace("= 2", "= 1"), true).contains("vrr = 0\n"));
     }
 }

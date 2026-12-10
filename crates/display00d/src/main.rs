@@ -31,6 +31,40 @@ const FULL_CHECK: Duration = Duration::from_secs(15);
 const AUTO_CHECK: Duration = Duration::from_secs(5);
 const DEBOUNCE: Duration = Duration::from_millis(300);
 
+/// Intervalo de lectura de la tapa: sin modo tapa o sin dispositivo de tapa, el lento.
+fn poll_interval(lid_mode: bool, has_lid: bool) -> Duration {
+    if lid_mode && has_lid { POLL } else { POLL_IDLE }
+}
+
+/// Limita el ruido del log: un mismo error se repite como mucho cada `REPEAT`.
+#[derive(Default)]
+struct ErrLog {
+    last: Option<(String, Instant)>,
+    fails: u32,
+}
+
+impl ErrLog {
+    const REPEAT: Duration = Duration::from_secs(300);
+
+    /// ¿Hay que escribir este resultado en el log? También cuenta los fallos seguidos.
+    fn should_log(&mut self, r: &Result<(), String>, now: Instant) -> bool {
+        let Err(e) = r else {
+            self.fails = 0;
+            self.last = None;
+            return false;
+        };
+        self.fails = self.fails.saturating_add(1);
+        let fresh = match &self.last {
+            Some((m, t)) => m != e || now.saturating_duration_since(*t) >= Self::REPEAT,
+            None => true,
+        };
+        if fresh {
+            self.last = Some((e.clone(), now));
+        }
+        fresh
+    }
+}
+
 enum Msg {
     Event,
     Reload,
@@ -114,6 +148,8 @@ struct Daemon {
     hypr: Hyprland,
     clamshell: Clamshell,
     auto: AutoConfig,
+    auto_err: ErrLog,
+    lid_err: ErrLog,
 }
 
 impl Daemon {
@@ -128,10 +164,15 @@ impl Daemon {
         if settings.auto_configure {
             // Con la tapa cerrada, la pantalla interna es cosa del modo tapa.
             let skip_internal = settings.lid_mode && lid_closed;
-            match self.auto.tick(&self.hypr, skip_internal) {
-                Ok(true) => thread::sleep(DEBOUNCE), // dejar que Hyprland se asiente
-                Ok(false) => {}
-                Err(e) => log(&format!("error (autoconfiguración): {e}")),
+            let r = self.auto.tick(&self.hypr, skip_internal);
+            if matches!(r, Ok(true)) {
+                thread::sleep(DEBOUNCE); // dejar que Hyprland se asiente
+            }
+            let r = r.map(|_| ());
+            if self.auto_err.should_log(&r, Instant::now())
+                && let Err(e) = &r
+            {
+                log(&format!("error (autoconfiguración): {e}"));
             }
             for name in self.auto.take_unmirrored() {
                 self.clamshell.note_unmirrored(&name);
@@ -144,7 +185,9 @@ impl Daemon {
         } else {
             self.clamshell.release()
         };
-        if let Err(e) = r {
+        if self.lid_err.should_log(&r, Instant::now())
+            && let Err(e) = &r
+        {
             log(&format!("error (modo tapa): {e}"));
         }
     }
@@ -202,14 +245,22 @@ fn run_session(hypr: Hyprland, inhibitor: &mut Inhibitor) {
     let mut d = Daemon {
         clamshell: Clamshell::new(hypr.clone()),
         auto: AutoConfig::default(),
+        auto_err: ErrLog::default(),
+        lid_err: ErrLog::default(),
         hypr,
     };
+    let has_lid = lid::available();
     d.step(inhibitor);
     let mut last_full = Instant::now();
 
     loop {
         let settings = Settings::load();
-        let poll = if settings.lid_mode { POLL } else { POLL_IDLE };
+        let failing = d.auto_err.fails > 0 || d.lid_err.fails > 0;
+        let poll = if failing {
+            POLL_IDLE // Hyprland no responde: no insistir cada segundo
+        } else {
+            poll_interval(settings.lid_mode, has_lid)
+        };
         let full_check = if !settings.auto_configure {
             FULL_CHECK
         } else if d.auto.busy() {
@@ -341,11 +392,37 @@ fn auto_update_once() {
     }
 }
 
+/// Ajustes de usuario (`/home/*` y `/root`) que el temporizador de root debe respetar.
+fn user_settings_files() -> Vec<PathBuf> {
+    let mut v = vec![PathBuf::from("/root/.config/display00/settings.json")];
+    if let Ok(rd) = std::fs::read_dir("/home") {
+        for e in rd.flatten() {
+            v.push(e.path().join(".config/display00/settings.json"));
+        }
+    }
+    v
+}
+
+/// `true` si algún ajuste de usuario tiene `"autoUpdate": false`.
+fn auto_update_disabled<I: IntoIterator<Item = String>>(settings_json: I) -> bool {
+    settings_json.into_iter().any(|s| {
+        serde_json::from_str::<serde_json::Value>(&s)
+            .ok()
+            .and_then(|v| v.get("autoUpdate").and_then(|b| b.as_bool()))
+            == Some(false)
+    })
+}
+
 /// `--system-update`: lo ejecuta el temporizador de systemd como root (paquetes deb/rpm).
 fn system_update() -> i32 {
     let kind = update::detect_install_kind();
     if !matches!(kind, InstallKind::Deb | InstallKind::Rpm) {
         println!("Display00: instalación {kind:?}, nada que hacer");
+        return 0;
+    }
+    let files = user_settings_files();
+    if auto_update_disabled(files.iter().filter_map(|p| std::fs::read_to_string(p).ok())) {
+        println!("Display00: autoUpdate desactivado por algún usuario, se omite la actualización");
         return 0;
     }
     match update::check_now() {
@@ -410,5 +487,46 @@ fn main() {
     };
     loop {
         run_session(wait_for_hyprland(), &mut inhibitor);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn auto_update_desactivado_por_cualquier_usuario() {
+        let on = r#"{"autoUpdate": true}"#.to_string();
+        let off = r#"{"lidMode":true,"autoUpdate": false}"#.to_string();
+        let none = "{}".to_string();
+        assert!(!auto_update_disabled(Vec::<String>::new()));
+        assert!(!auto_update_disabled(vec![
+            on.clone(),
+            none.clone(),
+            "basura".into()
+        ]));
+        assert!(auto_update_disabled(vec![on, off]));
+    }
+
+    #[test]
+    fn sin_tapa_o_sin_modo_tapa_se_sondea_despacio() {
+        assert_eq!(poll_interval(true, true), POLL);
+        assert_eq!(poll_interval(true, false), POLL_IDLE);
+        assert_eq!(poll_interval(false, true), POLL_IDLE);
+    }
+
+    #[test]
+    fn el_mismo_error_no_se_repite_en_el_log() {
+        let mut l = ErrLog::default();
+        let t = Instant::now();
+        let e: Result<(), String> = Err("x".into());
+        assert!(l.should_log(&e, t));
+        assert!(!l.should_log(&e, t + Duration::from_secs(10)));
+        assert!(l.should_log(&Err("y".into()), t + Duration::from_secs(11)));
+        assert!(l.should_log(&Err("y".into()), t + Duration::from_secs(400)));
+        assert_eq!(l.fails, 4);
+        assert!(!l.should_log(&Ok(()), t));
+        assert_eq!(l.fails, 0);
+        assert!(l.should_log(&e, t));
     }
 }

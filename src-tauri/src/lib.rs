@@ -5,8 +5,9 @@ use display00_core::settings::Settings;
 use display00_core::update::{self, UpdateStatus};
 use display00_core::{Monitor, config, lid, profiles, service, takeover};
 use serde::Serialize;
+use std::os::unix::net::{UnixListener, UnixStream};
 use std::sync::Mutex;
-use tauri::{AppHandle, Emitter, Manager, State};
+use tauri::{AppHandle, Emitter, Manager, RunEvent, State};
 
 #[derive(Serialize)]
 struct ConfigPreview {
@@ -337,6 +338,22 @@ struct Pending {
 
 type PendingState = Mutex<Pending>;
 
+/// Bloqueo tolerante a envenenamiento: un pánico previo no debe inutilizar los comandos.
+fn lock(state: &PendingState) -> std::sync::MutexGuard<'_, Pending> {
+    state.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+/// Deshace el cambio pendiente (si lo hay) con el bloqueo ya tomado. La marca de pendiente
+/// se limpia DESPUÉS de revertir, para que el daemon no aprenda el estado intermedio.
+fn revert_locked(p: &mut Pending) -> Option<Result<(), String>> {
+    p.id += 1;
+    p.applied = None;
+    let prev = p.previous.take()?;
+    let r = hyprland().and_then(|h| config::apply(&h, &prev));
+    profiles::mark_pending(false);
+    Some(r)
+}
+
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 struct ApplyStarted {
@@ -351,16 +368,26 @@ async fn apply_monitors(
 ) -> Result<ApplyStarted, String> {
     let hypr = hyprland()?;
     // Sin salidas virtuales (no son reales y no hay que reescribirlas al revertir).
-    let previous = physical_monitors_of(&hypr)?;
-    config::apply(&hypr, &monitors)?;
+    let live = physical_monitors_of(&hypr)?;
+    // Si ya había un cambio pendiente, se conserva su "anterior" original.
+    let previous = lock(&state).previous.clone().unwrap_or(live);
+    // La marca va antes de tocar nada: el daemon no debe aprender el estado intermedio.
     profiles::mark_pending(true);
+    if let Err(e) = config::apply(&hypr, &monitors) {
+        // Un fallo a medias deja la disposición mezclada: se intenta volver a la anterior.
+        let _ = config::apply(&hypr, &previous);
+        if lock(&state).previous.is_none() {
+            profiles::mark_pending(false);
+        }
+        return Err(e);
+    }
 
+    // Renueva la marca: la prueba de REVERT_SECS empieza ahora, no cuando empezó a aplicarse.
+    profiles::mark_pending(true);
     let id = {
-        let mut p = state.lock().unwrap();
-        // Si había otro cambio pendiente, se conserva su "anterior" original.
-        let prev = p.previous.take().unwrap_or(previous);
+        let mut p = lock(&state);
         p.id += 1;
-        p.previous = Some(prev);
+        p.previous = Some(previous);
         p.applied = Some(monitors);
         p.id
     };
@@ -368,14 +395,11 @@ async fn apply_monitors(
     std::thread::spawn(move || {
         std::thread::sleep(std::time::Duration::from_secs(REVERT_SECS));
         let state = app.state::<PendingState>();
-        let mut p = state.lock().unwrap();
+        let mut p = lock(&state);
         if p.id != id {
             return; // confirmado, revertido o sustituido por otro cambio
         }
-        if let Some(prev) = p.previous.take() {
-            p.applied = None;
-            profiles::mark_pending(false);
-            let r = hyprland().and_then(|h| config::apply(&h, &prev));
+        if let Some(r) = revert_locked(&mut p) {
             let _ = app.emit("apply-reverted", r.err());
         }
     });
@@ -389,71 +413,91 @@ async fn apply_monitors(
 #[tauri::command]
 async fn confirm_apply(state: State<'_, PendingState>) -> Result<String, String> {
     let applied = {
-        let mut p = state.lock().unwrap();
+        let mut p = lock(&state);
         p.id += 1;
         p.previous = None;
         p.applied.take()
     };
+    let result = match applied {
+        None => Err("No hay cambios pendientes de confirmar".to_string()),
+        Some(monitors) => {
+            // Recordar esta configuración para este conjunto de monitores.
+            let mut db = profiles::Db::load().unwrap_or_default();
+            db.remember(&monitors);
+            db.save()
+                .and_then(|_| config::save(&monitors))
+                .map(|p| p.display().to_string())
+        }
+    };
     profiles::mark_pending(false);
-    let monitors = applied.ok_or("No hay cambios pendientes de confirmar")?;
-    // Recordar esta configuración para este conjunto de monitores.
-    let mut db = profiles::Db::load().unwrap_or_default();
-    db.remember(&monitors);
-    db.save()?;
-    let path = config::save(&monitors)?;
-    Ok(path.display().to_string())
+    result
 }
 
 /// Deshace el cambio pendiente ahora mismo.
 #[tauri::command]
 async fn revert_apply(state: State<'_, PendingState>) -> Result<(), String> {
-    let prev = {
-        let mut p = state.lock().unwrap();
-        p.id += 1;
-        p.applied = None;
-        p.previous.take()
-    };
+    let r = revert_locked(&mut lock(&state));
     profiles::mark_pending(false);
-    match prev {
-        Some(prev) => config::apply(&hyprland()?, &prev),
-        None => Ok(()),
-    }
+    r.unwrap_or(Ok(()))
 }
 
 /// Estado de las actualizaciones según lo último consultado (solo consulta la red si
 /// nunca se ha comprobado).
 #[tauri::command]
 async fn update_status() -> Result<UpdateStatus, String> {
-    match update::cached() {
+    blocking(|| match update::cached() {
         Some(s) => Ok(s),
         None => update::check(),
-    }
+    })
+    .await
+}
+
+/// Ejecuta trabajo bloqueante (red, pkexec...) fuera de los hilos del ejecutor asíncrono.
+async fn blocking<T: Send + 'static>(
+    f: impl FnOnce() -> Result<T, String> + Send + 'static,
+) -> Result<T, String> {
+    tauri::async_runtime::spawn_blocking(f)
+        .await
+        .map_err(|e| format!("Error interno: {e}"))?
 }
 
 /// Fuerza una consulta a GitHub.
 #[tauri::command]
 async fn check_updates() -> Result<UpdateStatus, String> {
-    update::check_now()
+    blocking(update::check_now).await
 }
 
-/// Instala la actualización (Deb/Rpm piden permisos con pkexec).
+/// Instala la actualización (Deb/Rpm piden permisos con pkexec). `false` = ya estaba al día.
 #[tauri::command]
-async fn install_update() -> Result<(), String> {
-    let status = update::check_now()?;
-    if let Some(e) = status.error.clone() {
-        return Err(e);
-    }
-    if !status.available {
-        return Ok(());
-    }
-    update::install(&status, true)
+async fn install_update() -> Result<bool, String> {
+    blocking(|| {
+        let status = update::check_now()?;
+        if let Some(e) = status.error.clone() {
+            return Err(e);
+        }
+        if !status.available {
+            return Ok(false);
+        }
+        match update::install(&status, true) {
+            Ok(()) => Ok(true),
+            Err(e) if e == update::UP_TO_DATE => Ok(false),
+            Err(e) => Err(e),
+        }
+    })
+    .await
 }
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
-    tauri::Builder::default()
+    // Una segunda ejecución solo enfoca la ventana de la primera.
+    if notify_running_instance() {
+        return;
+    }
+    let instance = bind_instance();
+    let app = tauri::Builder::default()
         .manage(PendingState::default())
-        .setup(|app| {
+        .setup(move |app| {
+            serve_focus(instance, app.handle().clone());
             watch::spawn(app.handle().clone());
             // El daemon siempre debe estar activo (AppImage, primera ejecución...).
             std::thread::spawn(|| {
@@ -487,6 +531,51 @@ pub fn run() {
             check_updates,
             install_update
         ])
-        .run(tauri::generate_context!())
+        .build(tauri::generate_context!())
         .expect("error al iniciar Display00");
+    app.run(|app, event| {
+        // Si se cierra la ventana (o el proceso termina) con un cambio sin confirmar,
+        // se deshace: no habría nadie para revertirlo.
+        if matches!(event, RunEvent::ExitRequested { .. } | RunEvent::Exit) {
+            let state = app.state::<PendingState>();
+            revert_locked(&mut lock(&state));
+        }
+        if matches!(event, RunEvent::Exit) {
+            let _ = std::fs::remove_file(instance_socket());
+        }
+    });
+}
+
+fn instance_socket() -> std::path::PathBuf {
+    std::env::var_os("XDG_RUNTIME_DIR")
+        .filter(|v| !v.is_empty())
+        .map(std::path::PathBuf::from)
+        .unwrap_or_else(std::env::temp_dir)
+        .join("display00-gui.sock")
+}
+
+/// ¿Hay ya otra instancia? Si la hay, se le avisa para que enfoque su ventana.
+fn notify_running_instance() -> bool {
+    use std::io::Write;
+    UnixStream::connect(instance_socket()).is_ok_and(|mut s| s.write_all(b"focus").is_ok())
+}
+
+fn bind_instance() -> Option<UnixListener> {
+    let path = instance_socket();
+    let _ = std::fs::remove_file(&path); // resto de una ejecución que terminó mal
+    // Si no se puede crear el socket, se arranca igualmente (mejor dos ventanas que ninguna).
+    UnixListener::bind(&path).ok()
+}
+
+fn serve_focus(listener: Option<UnixListener>, app: AppHandle) {
+    let Some(listener) = listener else { return };
+    std::thread::spawn(move || {
+        for _ in listener.incoming().flatten() {
+            if let Some(w) = app.get_webview_window("main") {
+                let _ = w.show();
+                let _ = w.unminimize();
+                let _ = w.set_focus();
+            }
+        }
+    });
 }

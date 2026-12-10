@@ -30,7 +30,7 @@ Todo funciona en local: sin cuentas, sin red, sin telemetría.
 - Resolución y frecuencia separadas, escala en % (solo las válidas para el modo), rotación, VRR y activar/desactivar cada pantalla.
 - Botón **Organizar** (pantallas en fila sin huecos) y **deshacer** (Ctrl+Z).
 - Aplicar en caliente con confirmación: si no confirmas en **15 s**, se revierte solo (la cuenta atrás corre en el backend, así que funciona aunque te quedes sin imagen).
-- Se guarda en `~/.config/hypr/monitors.lua` (o `monitors.conf`) con copia `.bak`, conservando las reglas de monitores desconectados.
+- Se guarda en `~/.config/hypr/monitors.lua` (o `monitors.conf`) con copia en `~/.local/state/display00/backups/` (la primera versión previa se conserva siempre como `.display00-orig`), conservando las reglas de monitores desconectados.
 
 **Asistente de primer arranque**
 - La primera vez que abres la app (sin `~/.config/display00/settings.json`) un asistente te guía: Bienvenida, Tu sistema, autoconfiguración, modo tapa (solo portátiles) y Listo. Se muestra una sola vez (saltarlo también cuenta).
@@ -89,14 +89,14 @@ Descarga desde la [última release](https://github.com/marioxdlolhola/Display00/
 
 ```sh
 # Debian / Ubuntu / Mint / Pop!_OS / Kali
-wget https://github.com/marioxdlolhola/Display00/releases/latest/download/Display00_0.4.1_amd64.deb
-sudo apt install ./Display00_0.4.1_amd64.deb
+wget https://github.com/marioxdlolhola/Display00/releases/latest/download/Display00_0.4.2_amd64.deb
+sudo apt install ./Display00_0.4.2_amd64.deb
 
 # Fedora
-sudo dnf install https://github.com/marioxdlolhola/Display00/releases/latest/download/Display00-0.4.1-1.x86_64.rpm
+sudo dnf install https://github.com/marioxdlolhola/Display00/releases/latest/download/Display00-0.4.2-1.x86_64.rpm
 
 # openSUSE
-sudo zypper install --allow-unsigned-rpm https://github.com/marioxdlolhola/Display00/releases/latest/download/Display00-0.4.1-1.x86_64.rpm
+sudo zypper install --allow-unsigned-rpm https://github.com/marioxdlolhola/Display00/releases/latest/download/Display00-0.4.2-1.x86_64.rpm
 
 # Arch (garantizado, desde el repositorio)
 git clone https://github.com/marioxdlolhola/Display00 && cd Display00/packaging/arch && makepkg -si
@@ -105,11 +105,11 @@ git clone https://github.com/marioxdlolhola/Display00 && cd Display00/packaging/
 nix run github:marioxdlolhola/Display00
 
 # Cualquier distro
-wget https://github.com/marioxdlolhola/Display00/releases/latest/download/Display00_0.4.1_amd64.AppImage
-chmod +x Display00_0.4.1_amd64.AppImage && ./Display00_0.4.1_amd64.AppImage
+wget https://github.com/marioxdlolhola/Display00/releases/latest/download/Display00_0.4.2_amd64.AppImage
+chmod +x Display00_0.4.2_amd64.AppImage && ./Display00_0.4.2_amd64.AppImage
 ```
 
-> Si hay una versión posterior a 0.4.1, cambia el número en el nombre del archivo (consulta la página de la release).
+> Si hay una versión posterior a 0.4.2, cambia el número en el nombre del archivo (consulta la página de la release).
 
 ## Abrir Display00
 
@@ -140,7 +140,7 @@ Guía completa de la interfaz: [docs/USAGE.md](docs/USAGE.md).
 
 | Qué | Ruta |
 |---|---|
-| Disposición de Hyprland | `~/.config/hypr/monitors.lua` (Lua) o `monitors.conf` (clásica), más `.bak` |
+| Disposición de Hyprland | `~/.config/hypr/monitors.lua` (Lua) o `monitors.conf` (clásica), más copias en `~/.local/state/display00/backups/` |
 | Ajustes | `~/.config/display00/settings.json` |
 | Monitores y disposiciones recordadas | `~/.config/display00/monitors.json` |
 | Estado del modo tapa | `~/.local/state/display00/clamshell.json` |

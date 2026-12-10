@@ -79,6 +79,76 @@ pub fn socket_dirs() -> Vec<PathBuf> {
     dirs
 }
 
+/// Literal de cadena Lua entre comillas dobles (escapa `\`, `"` y caracteres de control;
+/// el resto, incluido Unicode, va tal cual en UTF-8). `{:?}` de Rust no sirve: genera
+/// escapes `\u{..}` y `\'` que Lua puede no entender.
+pub fn lua_quote(s: &str) -> String {
+    let mut o = String::with_capacity(s.len() + 2);
+    o.push('"');
+    for c in s.chars() {
+        match c {
+            '\\' => o.push_str("\\\\"),
+            '"' => o.push_str("\\\""),
+            '\n' => o.push_str("\\n"),
+            '\r' => o.push_str("\\r"),
+            '\t' => o.push_str("\\t"),
+            c if (c as u32) < 0x20 || c as u32 == 0x7f => {
+                o.push_str(&format!("\\{:03}", c as u32));
+            }
+            c => o.push(c),
+        }
+    }
+    o.push('"');
+    o
+}
+
+/// Tiempo máximo de una llamada a `hyprctl` (un Hyprland colgado no debe colgarnos).
+const HYPRCTL_TIMEOUT: Duration = Duration::from_secs(10);
+
+/// Ejecuta un comando con tiempo máximo: devuelve (éxito, stdout, stderr).
+fn run_with_timeout(mut cmd: Command, timeout: Duration) -> Result<(bool, String, String), String> {
+    use std::process::Stdio;
+    let mut child = cmd
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .map_err(|e| format!("No se pudo ejecutar {:?}: {e}", cmd.get_program()))?;
+    let drain = |r: Option<Box<dyn Read + Send>>| {
+        std::thread::spawn(move || {
+            let mut b = Vec::new();
+            if let Some(mut r) = r {
+                let _ = r.read_to_end(&mut b);
+            }
+            String::from_utf8_lossy(&b).trim().to_string()
+        })
+    };
+    let out = drain(child.stdout.take().map(|r| Box::new(r) as _));
+    let err = drain(child.stderr.take().map(|r| Box::new(r) as _));
+    let deadline = std::time::Instant::now() + timeout;
+    let status = loop {
+        match child.try_wait() {
+            Ok(Some(st)) => break st,
+            Ok(None) if std::time::Instant::now() >= deadline => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return Err(format!(
+                    "{:?} no respondió en {} s (¿Hyprland colgado?)",
+                    cmd.get_program(),
+                    timeout.as_secs()
+                ));
+            }
+            Ok(None) => std::thread::sleep(Duration::from_millis(20)),
+            Err(e) => return Err(e.to_string()),
+        }
+    };
+    Ok((
+        status.success(),
+        out.join().unwrap_or_default(),
+        err.join().unwrap_or_default(),
+    ))
+}
+
 /// Una orden de monitor en los dos dialectos.
 #[derive(Debug, Clone)]
 pub struct MonitorCmd {
@@ -174,15 +244,20 @@ impl Hyprland {
     /// Dialecto a usar (se calcula una vez): Lua si hay `hyprland.lua` y la versión en
     /// ejecución lo soporta; en cualquier otro caso, clásico.
     pub fn flavor(&self) -> Flavor {
-        *self.flavor.get_or_init(|| {
-            if detect_flavor(&config_dir()) == Flavor::Classic {
-                return Flavor::Classic;
+        if let Some(f) = self.flavor.get() {
+            return *f;
+        }
+        if detect_flavor(&config_dir()) == Flavor::Classic {
+            return *self.flavor.get_or_init(|| Flavor::Classic);
+        }
+        match self.version().as_deref().and_then(parse_minor) {
+            Some((0, minor)) if minor < LUA_MIN_MINOR => {
+                *self.flavor.get_or_init(|| Flavor::Classic)
             }
-            match self.version().as_deref().and_then(parse_minor) {
-                Some((0, minor)) if minor < LUA_MIN_MINOR => Flavor::Classic,
-                _ => Flavor::Lua,
-            }
-        })
+            Some(_) => *self.flavor.get_or_init(|| Flavor::Lua),
+            // Versión desconocida (Hyprland sin responder): Lua, pero sin fijarlo.
+            None => Flavor::Lua,
+        }
     }
 
     pub fn alive(&self) -> bool {
@@ -194,6 +269,7 @@ impl Hyprland {
         let mut s = UnixStream::connect(self.dir.join(".socket.sock"))
             .map_err(|e| format!("No se pudo conectar con Hyprland: {e}"))?;
         s.set_read_timeout(Some(Duration::from_secs(5))).ok();
+        s.set_write_timeout(Some(Duration::from_secs(5))).ok();
         s.write_all(cmd.as_bytes()).map_err(|e| e.to_string())?;
         let mut out = String::new();
         s.read_to_string(&mut out).map_err(|e| e.to_string())?;
@@ -221,17 +297,17 @@ impl Hyprland {
     }
 
     fn hyprctl(&self, args: &[&str]) -> Result<String, String> {
-        let out = Command::new("hyprctl")
-            .env("HYPRLAND_INSTANCE_SIGNATURE", &self.signature)
-            .args(args)
-            .output()
+        let mut cmd = Command::new("hyprctl");
+        cmd.env("HYPRLAND_INSTANCE_SIGNATURE", &self.signature)
+            .args(args);
+        let (ok, stdout, stderr) = run_with_timeout(cmd, HYPRCTL_TIMEOUT)
             .map_err(|e| format!("No se pudo ejecutar hyprctl: {e}"))?;
-        let stdout = String::from_utf8_lossy(&out.stdout).trim().to_string();
-        if !out.status.success() {
-            return Err(format!(
-                "{stdout}{}",
-                String::from_utf8_lossy(&out.stderr).trim()
-            ));
+        if !ok {
+            return Err([stdout, stderr]
+                .into_iter()
+                .filter(|s| !s.is_empty())
+                .collect::<Vec<_>>()
+                .join(" "));
         }
         Ok(stdout)
     }
@@ -244,7 +320,7 @@ impl Hyprland {
     /// Ejecuta código Lua en Hyprland (`hyprctl eval`).
     pub fn eval(&self, lua: &str) -> Result<(), String> {
         let out = self.hyprctl(&["eval", lua])?;
-        if out.starts_with("error") {
+        if out.to_lowercase().starts_with("error") {
             return Err(out);
         }
         Ok(())
@@ -272,9 +348,9 @@ impl Hyprland {
     pub fn dpms(&self, monitor: &str, on: bool) -> Result<(), String> {
         match self.flavor() {
             Flavor::Lua => self.eval(&format!(
-                "hl.dispatch(hl.dsp.dpms({{ action = {:?}, monitor = hl.get_monitor({:?}) }}))",
-                if on { "enable" } else { "disable" },
-                monitor
+                "hl.dispatch(hl.dsp.dpms({{ action = {}, monitor = hl.get_monitor({}) }}))",
+                lua_quote(if on { "enable" } else { "disable" }),
+                lua_quote(monitor)
             )),
             Flavor::Classic => {
                 let out =
@@ -347,6 +423,30 @@ mod tests {
             Some("Invalid monitor".into())
         );
         assert_eq!(batch_error("okError: bad"), Some("Error: bad".into()));
+    }
+
+    #[test]
+    fn comillas_lua() {
+        assert_eq!(
+            lua_quote("desc:A \"B\" \\ é\u{301}"),
+            "\"desc:A \\\"B\\\" \\\\ é\u{301}\""
+        );
+        assert_eq!(lua_quote("a\nb\t\u{1}"), "\"a\\nb\\t\\001\"");
+    }
+
+    #[test]
+    fn comando_con_tiempo_maximo() {
+        let mut c = Command::new("sleep");
+        c.arg("5");
+        let t = std::time::Instant::now();
+        assert!(run_with_timeout(c, Duration::from_millis(200)).is_err());
+        assert!(t.elapsed() < Duration::from_secs(3));
+        let mut c = Command::new("sh");
+        c.args(["-c", "echo hola; echo mal >&2; exit 3"]);
+        assert_eq!(
+            run_with_timeout(c, Duration::from_secs(5)).unwrap(),
+            (false, "hola".into(), "mal".into())
+        );
     }
 
     #[test]

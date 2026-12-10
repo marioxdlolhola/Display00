@@ -7,6 +7,6 @@ Comment[es]=Gestor de pantallas para Hyprland
 Exec=display00
 Icon=display00
 Terminal=false
-Categories=Settings;HardwareSettings;Utility;
+Categories=Settings;HardwareSettings;
 Keywords=monitor;display;pantalla;hyprland;
 StartupWMClass=display00

@@ -75,7 +75,10 @@ pub fn spawn(app: AppHandle) {
                 }) {
                     Ok(m) => m,
                     Err(_) => {
+                        // Al volver Hyprland se reenvía el estado aunque no haya cambiado,
+                        // para que la interfaz salga de la pantalla "sin Hyprland".
                         hypr = None;
+                        last_monitors = None;
                         continue;
                     }
                 },

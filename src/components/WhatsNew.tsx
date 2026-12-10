@@ -24,14 +24,17 @@ const fmtDate = (d: string | null) => {
   });
 };
 
-export function WhatsNew({ entries, mode: initial, onClose }: {
+export function WhatsNew({ entries: recent, all, mode: initial, onClose }: {
   entries: ChangelogEntry[];
+  /** Historial completo, para "Ver historial completo" desde el aviso de actualización. */
+  all?: ChangelogEntry[];
   mode: "update" | "history";
   onClose: () => void;
 }) {
   const [mode, setMode] = useState(initial);
   const ref = useDialog<HTMLDivElement>(onClose);
   const update = mode === "update";
+  const entries = update ? recent : (all ?? recent);
 
   return (
     <div className="dlg-backdrop stack" onClick={(e) => { e.stopPropagation(); onClose(); }}>
@@ -47,7 +50,7 @@ export function WhatsNew({ entries, mode: initial, onClose }: {
         <div className="dlg-head">
           <div>
             <h2 id="wn-title">Novedades de Display00</h2>
-            {update && entries[0] && <p>Se ha actualizado a la versión {entries[0].version}</p>}
+            {update && recent[0] && <p>Se ha actualizado a la versión {recent[0].version}</p>}
             {!update && <p>Historial de versiones</p>}
           </div>
         </div>

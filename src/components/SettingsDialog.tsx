@@ -125,7 +125,12 @@ function UpdatesSection({ update, onUpdate, autoUpdate, onAutoUpdate, onToast }:
     setInstalling(true);
     setErr(null);
     try {
-      await installUpdate();
+      const installed = await installUpdate();
+      if (!installed) {
+        onToast("Ya tienes la última versión");
+        onUpdate({ ...update, available: false });
+        return;
+      }
       const v = update.latest?.replace(/^v/, "") ?? "";
       onToast(`Actualizado a v${v}. Reinicia Display00 para usar la nueva versión`);
       onUpdate({ ...update, available: false, current: v || update.current });

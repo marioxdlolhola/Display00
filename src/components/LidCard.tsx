@@ -47,10 +47,11 @@ export function LidCard() {
 
   const updateSettings = async (patch: Partial<Settings>) => {
     if (!settings) return;
-    const next = { ...settings, ...patch };
-    setSettings(next);
+    setSettings({ ...settings, ...patch });
     try {
-      await saveSettings(next);
+      // Sobre los ajustes actuales del disco: no pisar p. ej. "actualizar automáticamente",
+      // que se cambia en otro sitio mientras esta tarjeta sigue abierta.
+      await saveSettings({ ...(await getSettings()), ...patch });
     } catch (e) {
       setError(String(e));
     }

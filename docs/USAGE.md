@@ -62,7 +62,7 @@ Si una externa duplica la del portátil y cierras la tapa (con el modo tapa acti
 1. **Aplicar** envía la configuración a Hyprland en caliente.
 2. Aparece un diálogo con cuenta atrás de **15 s**. Pulsa **Mantener cambios** (Intro) o **Revertir** (Esc).
 3. Si no confirmas (o te quedas sin imagen), se **revierte sola**: la cuenta atrás corre en el backend.
-4. Al confirmar se escribe `~/.config/hypr/monitors.lua` o `monitors.conf` (con copia `.bak`), conservando las reglas de los monitores que no están conectados, y la disposición queda guardada para esa combinación de monitores.
+4. Al confirmar se escribe `~/.config/hypr/monitors.lua` o `monitors.conf` (con copia en `~/.local/state/display00/backups/`; la primera versión previa se conserva siempre como `.display00-orig`), conservando las reglas de los monitores que no están conectados, y la disposición queda guardada para esa combinación de monitores.
 
 Si Hyprland no carga ese archivo, aparece el aviso de include; ver [INSTALL.md](INSTALL.md#hacer-que-hyprland-cargue-el-archivo-de-monitores). La **vista previa** (barra superior) muestra la configuración generada en formato Lua y conf.
 

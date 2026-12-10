@@ -11,7 +11,7 @@
       mkPackage = pkgs:
         pkgs.rustPlatform.buildRustPackage (finalAttrs: {
           pname = "display00";
-          version = "0.4.1";
+          version = "0.4.2";
           src = self;
 
           cargoLock.lockFile = ./Cargo.lock;
@@ -76,6 +76,7 @@
           Description = "Display00: autoconfiguración de monitores y modo tapa (Hyprland)";
           PartOf = [ "graphical-session.target" ];
           After = [ "graphical-session.target" ];
+          StartLimitIntervalSec = 0;
         };
         Service = {
           ExecStart = "${pkg}/bin/display00d";
@@ -137,6 +138,7 @@
               description = "Display00: autoconfiguración de monitores y modo tapa (Hyprland)";
               partOf = [ "graphical-session.target" ];
               after = [ "graphical-session.target" ];
+              unitConfig.StartLimitIntervalSec = 0;
               wantedBy = [ "graphical-session.target" ];
               serviceConfig = {
                 ExecStart = "${cfg.package}/bin/display00d";

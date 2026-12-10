@@ -29,7 +29,7 @@ grep -rn "\[Display00\] desactivado: " ~/.config/hypr
 
 En cada línea que salga, quita el prefijo `# [Display00] desactivado: ` (clásica) o `-- [Display00] desactivado: ` (Lua). Para que Hyprland no cargue ya el archivo de Display00, comenta su línea de include (`require("monitors")` o `source = ~/.config/hypr/monitors.conf`). Después recarga: `hyprctl reload`.
 
-Las copias de seguridad están junto a cada archivo modificado, con el nombre `<archivo>.display00-bak-<fecha>` (por ejemplo `~/.config/hypr/hyprland.lua.display00-bak-...`); puedes copiarlas encima del original.
+Las copias de seguridad están en `~/.local/state/display00/backups/`; el nombre lleva la ruta del original con `/` sustituido por `%` (por ejemplo `%home%tu%.config%hypr%hyprland.lua.display00-bak-<fecha>`). La primera versión previa a Display00 se guarda siempre como `.display00-orig` y no se borra; puedes copiar la que quieras encima del original.
 
 ## Hyprland no está en ejecución
 
@@ -100,7 +100,7 @@ Para hacerlo permanente, copia `/usr/share/applications/display00.desktop` a `~/
 - Error de FUSE (`dlopen(): error loading libfuse.so.2`): instala FUSE 2 (`libfuse2` en Debian/Ubuntu, `fuse2` en Arch, `fuse` en Fedora), o ejecuta:
 
   ```sh
-  ./Display00_0.4.0_amd64.AppImage --appimage-extract-and-run
+  ./Display00_0.4.2_amd64.AppImage --appimage-extract-and-run
   ```
 
 - Comprueba el permiso de ejecución: `chmod +x Display00_*.AppImage`.

@@ -1,12 +1,14 @@
 [Unit]
 Description=Display00: autoconfiguración de monitores y modo tapa (Hyprland)
 After=graphical-session.target
+StartLimitIntervalSec=0
 
 [Service]
+Type=simple
 ExecStart=/usr/bin/display00d
+KillMode=process
 Restart=always
 RestartSec=2
-KillMode=process
 
 [Install]
 WantedBy=default.target

@@ -6,13 +6,13 @@ use serde::{Deserialize, Serialize};
 pub struct Monitor {
     pub id: i64,
     pub name: String,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "lenient_string")]
     pub description: String,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "lenient_string")]
     pub make: String,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "lenient_string")]
     pub model: String,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "lenient_string")]
     pub serial: String,
     pub width: u32,
     pub height: u32,
@@ -28,11 +28,11 @@ pub struct Monitor {
     pub disabled: bool,
     #[serde(default = "yes")]
     pub dpms_status: bool,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "lenient_bool")]
     pub vrr: bool,
     #[serde(default)]
     pub available_modes: Vec<String>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "lenient_string")]
     pub mirror_of: String,
     /// Pantalla que duplica (nombre del conector, p. ej. `eDP-1`). Hyprland informa del
     /// origen por id en `mirrorOf`; `ipc` lo traduce a nombre.
@@ -42,6 +42,24 @@ pub struct Monitor {
 
 fn yes() -> bool {
     true
+}
+
+/// Cadena que acepta `null` y números (p. ej. `mirrorOf` como id numérico).
+fn lenient_string<'de, D: serde::Deserializer<'de>>(d: D) -> Result<String, D::Error> {
+    Ok(match serde_json::Value::deserialize(d)? {
+        serde_json::Value::String(s) => s,
+        serde_json::Value::Null => String::new(),
+        v => v.to_string(),
+    })
+}
+
+/// Booleano que acepta `null` y números (versiones que informan `vrr` como 0/1/2).
+fn lenient_bool<'de, D: serde::Deserializer<'de>>(d: D) -> Result<bool, D::Error> {
+    Ok(match serde_json::Value::deserialize(d)? {
+        serde_json::Value::Bool(b) => b,
+        serde_json::Value::Number(n) => n.as_f64().is_some_and(|f| f != 0.0),
+        _ => false,
+    })
 }
 
 impl Monitor {
@@ -64,7 +82,9 @@ impl Monitor {
 
     /// Identificador estable para reglas de monitor (como nwg-displays): `desc:<descripción>`.
     pub fn output_id(&self) -> String {
-        if self.description.is_empty() {
+        // Las reglas clásicas separan por comas (y `--batch` por `;`): una descripción con
+        // ellas no se puede expresar, así que se usa el nombre del conector.
+        if self.description.is_empty() || self.description.contains([',', ';']) {
             self.name.clone()
         } else {
             format!("desc:{}", self.description)
@@ -92,4 +112,21 @@ fn connector_exists(name: &str) -> bool {
             .and_then(|f| f.split_once('-'))
             .is_some_and(|(card, conn)| card.starts_with("card") && conn == name)
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn json_tolerante() {
+        let m: Monitor = serde_json::from_value(serde_json::json!({
+            "id": 1, "name": "DP-1", "description": null, "width": 1, "height": 1,
+            "refreshRate": 60.0, "x": 0, "y": 0, "scale": 1.0, "vrr": 1,
+            "mirrorOf": 0, "campoNuevo": [1, 2]
+        }))
+        .unwrap();
+        assert!(m.vrr);
+        assert_eq!((m.description.as_str(), m.mirror_of.as_str()), ("", "0"));
+    }
 }

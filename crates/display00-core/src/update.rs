@@ -5,6 +5,7 @@
 
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
+use std::sync::OnceLock;
 
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -14,6 +15,8 @@ use crate::service;
 const REPO: &str = "marioxdlolhola/Display00";
 const PUBKEY: &str = include_str!("../../../packaging/minisign.pub");
 const CHECK_EVERY: u64 = 6 * 3600;
+/// Error de [`install`] cuando ya no hay nada que instalar (no es un fallo real).
+pub const UP_TO_DATE: &str = "ya está al día";
 pub const CURRENT: &str = env!("CARGO_PKG_VERSION");
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
@@ -152,6 +155,24 @@ fn home() -> PathBuf {
         .unwrap_or_default()
 }
 
+/// Ruta del ejecutable actual. Si el fichero fue sustituido mientras corría (paquete
+/// actualizado), Linux añade " (deleted)": se quita para poder seguir identificándolo.
+fn current_exe() -> Option<PathBuf> {
+    let exe = std::env::current_exe().ok()?;
+    Some(strip_deleted(&exe))
+}
+
+fn strip_deleted(p: &Path) -> PathBuf {
+    use std::os::unix::ffi::{OsStrExt, OsStringExt};
+    p.as_os_str()
+        .as_bytes()
+        .strip_suffix(b" (deleted)")
+        .map_or_else(
+            || p.to_path_buf(),
+            |b| PathBuf::from(std::ffi::OsString::from_vec(b.to_vec())),
+        )
+}
+
 fn ok(cmd: &str, args: &[&str]) -> bool {
     Command::new(cmd)
         .args(args)
@@ -190,7 +211,7 @@ fn local_prefix_in(
 }
 
 fn local_prefix() -> Option<PathBuf> {
-    let exe = std::env::current_exe().ok()?;
+    let exe = current_exe()?;
     let user = home().join(".local");
     local_prefix_in(
         &[user.clone(), PathBuf::from("/usr/local")],
@@ -205,7 +226,7 @@ fn appimage_path() -> Option<PathBuf> {
     if let Some(p) = std::env::var_os("APPIMAGE").filter(|v| !v.is_empty()) {
         return Some(PathBuf::from(p));
     }
-    if std::env::current_exe().ok()? != service::installed_binary() {
+    if current_exe()? != service::installed_binary() {
         return None;
     }
     let p = PathBuf::from(
@@ -220,7 +241,7 @@ pub fn detect_install_kind() -> InstallKind {
     if appimage_path().is_some() {
         return InstallKind::AppImage;
     }
-    let Ok(exe) = std::env::current_exe() else {
+    let Some(exe) = current_exe() else {
         return InstallKind::Dev;
     };
     if exe.starts_with("/nix/store") {
@@ -229,16 +250,20 @@ pub fn detect_install_kind() -> InstallKind {
     if local_prefix().is_some() {
         return InstallKind::Local;
     }
-    let e = exe.to_string_lossy();
-    if ok("dpkg", &["-S", &e]) {
-        InstallKind::Deb
-    } else if ok("rpm", &["-qf", &e]) {
-        InstallKind::Rpm
-    } else if ok("pacman", &["-Qo", &e]) {
-        InstallKind::Pacman
-    } else {
-        InstallKind::Dev
-    }
+    // `dpkg -S` / `rpm -qf` son lentos y el resultado no cambia mientras corre el proceso.
+    static PKG: OnceLock<InstallKind> = OnceLock::new();
+    *PKG.get_or_init(|| {
+        let e = exe.to_string_lossy();
+        if ok("dpkg", &["-S", &e]) {
+            InstallKind::Deb
+        } else if ok("rpm", &["-qf", &e]) {
+            InstallKind::Rpm
+        } else if ok("pacman", &["-Qo", &e]) {
+            InstallKind::Pacman
+        } else {
+            InstallKind::Dev
+        }
+    })
 }
 
 /// ¿La instalación `local` vive en `/usr/local` (requiere root)?
@@ -283,7 +308,11 @@ fn save_state(s: &State) {
         let _ = std::fs::create_dir_all(d);
     }
     if let Ok(json) = serde_json::to_string_pretty(s) {
-        let _ = std::fs::write(p, json);
+        // Escritura atómica (app y daemon pueden coincidir; nombre temporal propio).
+        let tmp = p.with_extension(format!("json.{}.new", std::process::id()));
+        if std::fs::write(&tmp, json).is_ok() && std::fs::rename(&tmp, &p).is_err() {
+            let _ = std::fs::remove_file(&tmp);
+        }
     }
 }
 
@@ -305,11 +334,16 @@ pub fn cached() -> Option<UpdateStatus> {
     ))
 }
 
+/// ¿Una consulta hecha en `last` sigue vigente en `now`? Una marca en el futuro (reloj
+/// desajustado) no cuenta: si no, no se volvería a consultar hasta alcanzarla.
+fn is_fresh(last: u64, now: u64) -> bool {
+    last <= now && now - last < CHECK_EVERY
+}
+
 /// Consulta como mucho cada 6 h; entre medias devuelve lo guardado.
 pub fn check() -> Result<UpdateStatus, String> {
     let s = load_state();
-    if s.last_check
-        .is_some_and(|t| now().saturating_sub(t) < CHECK_EVERY)
+    if s.last_check.is_some_and(|t| is_fresh(t, now()))
         && let Some(c) = cached()
     {
         return Ok(c);
@@ -321,6 +355,16 @@ pub fn check() -> Result<UpdateStatus, String> {
 pub fn check_now() -> Result<UpdateStatus, String> {
     let kind = detect_install_kind();
     match latest_release() {
+        // Publicada pero aún sin todos los ficheros: se ignora hasta la próxima consulta.
+        Ok(rel) if !rel.is_complete() => {
+            let s = load_state();
+            let t = now();
+            save_state(&State {
+                last_check: Some(t),
+                latest: s.latest.clone(),
+            });
+            Ok(build_status(kind, s.latest, Some(t), None))
+        }
         Ok(rel) => {
             let v = rel.version();
             let t = now();
@@ -359,6 +403,11 @@ impl Release {
     fn version(&self) -> String {
         parse_version(&self.tag_name).map_or_else(String::new, |(a, b, c)| format!("{a}.{b}.{c}"))
     }
+    /// ¿Ya están subidos la suma y su firma? Mientras el flujo de publicación sube los
+    /// ficheros, la versión existe pero aún no es instalable.
+    fn is_complete(&self) -> bool {
+        self.url("SHA256SUMS").is_some() && self.url("SHA256SUMS.minisig").is_some()
+    }
     fn url(&self, name: &str) -> Option<&str> {
         self.assets
             .iter()
@@ -380,8 +429,12 @@ fn http_get(url: &str) -> Result<Vec<u8>, String> {
             "-fsSL",
             "--proto",
             "=https",
+            "--proto-redir",
+            "=https",
             "--max-time",
             "30",
+            "--max-filesize",
+            "10485760",
             "-A",
             "Display00-updater",
             url,
@@ -395,7 +448,15 @@ fn http_get(url: &str) -> Result<Vec<u8>, String> {
         return Ok(o.stdout);
     }
     let wget = Command::new("wget")
-        .args(["-qO-", "-U", "Display00-updater", url])
+        .args([
+            "-qO-",
+            "-T",
+            "30",
+            "--https-only",
+            "-U",
+            "Display00-updater",
+            url,
+        ])
         .stdin(Stdio::null())
         .stderr(Stdio::null())
         .output();
@@ -413,6 +474,8 @@ fn download(url: &str, dest: &Path) -> Result<(), String> {
         "-fsSL",
         "--proto",
         "=https",
+        "--proto-redir",
+        "=https",
         "--max-time",
         "900",
         "-A",
@@ -425,9 +488,17 @@ fn download(url: &str, dest: &Path) -> Result<(), String> {
         return Ok(());
     }
     let mut w = Command::new("wget");
-    w.args(["-q", "-U", "Display00-updater", "-O"])
-        .arg(dest)
-        .arg(url);
+    w.args([
+        "-q",
+        "-T",
+        "60",
+        "--https-only",
+        "-U",
+        "Display00-updater",
+        "-O",
+    ])
+    .arg(dest)
+    .arg(url);
     if run_ok(w) {
         Ok(())
     } else {
@@ -529,10 +600,10 @@ fn run_as_root(prog: &str, args: &[&str], prompt: bool) -> Result<(), String> {
 fn install_package(kind: InstallKind, file: &Path, prompt: bool) -> Result<(), String> {
     let f = file.to_string_lossy().into_owned();
     if kind == InstallKind::Deb {
-        if service::which("apt-get").is_some()
-            && run_as_root("apt-get", &["install", "-y", &f], prompt).is_ok()
-        {
-            return Ok(());
+        // Con apt-get no se recurre a `dpkg -i`: sin las dependencias dejaría el paquete a
+        // medio configurar.
+        if service::which("apt-get").is_some() {
+            return run_as_root("apt-get", &["install", "-y", &f], prompt);
         }
         return run_as_root("dpkg", &["-i", &f], prompt);
     }
@@ -555,17 +626,29 @@ fn install_appimage(file: &Path) -> Result<(), String> {
     use std::os::unix::fs::PermissionsExt;
     let target = appimage_path().ok_or("no se conoce la ruta del AppImage")?;
     let tmp = target.with_extension("AppImage.new");
-    std::fs::copy(file, &tmp).map_err(|e| format!("no se pudo copiar el AppImage: {e}"))?;
-    std::fs::set_permissions(&tmp, std::fs::Permissions::from_mode(0o755))
-        .map_err(|e| e.to_string())?;
-    std::fs::rename(&tmp, &target).map_err(|e| e.to_string())?;
+    let staged = std::fs::copy(file, &tmp)
+        .map_err(|e| format!("no se pudo copiar el AppImage: {e}"))
+        .and_then(|_| {
+            std::fs::set_permissions(&tmp, std::fs::Permissions::from_mode(0o755))
+                .map_err(|e| e.to_string())
+        })
+        .and_then(|()| std::fs::rename(&tmp, &target).map_err(|e| e.to_string()));
+    if let Err(e) = staged {
+        // Disco lleno, sin permisos...: no dejar un AppImage a medias.
+        let _ = std::fs::remove_file(&tmp);
+        return Err(e);
+    }
     // El daemon instalado es una copia: que la app nueva la refresque y lo reinicie.
-    let _ = Command::new(&target)
+    if let Ok(mut child) = Command::new(&target)
         .arg("--install-daemon")
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null())
-        .spawn();
+        .spawn()
+    {
+        // Recoger al hijo para no dejar un zombi en el daemon.
+        std::thread::spawn(move || child.wait());
+    }
     Ok(())
 }
 
@@ -608,6 +691,48 @@ fn install_local(tarball: &Path, dir: &Path, prompt: bool) -> Result<(), String>
     }
 }
 
+/// Bloqueo entre instalaciones (app y daemon pueden actualizar a la vez y se pisarían el
+/// directorio de trabajo). Fichero con el pid; uno huérfano (proceso muerto) se recupera.
+struct InstallLock(PathBuf);
+
+impl InstallLock {
+    fn acquire(dir: &Path) -> Result<Self, String> {
+        use std::io::Write;
+        let _ = std::fs::create_dir_all(dir);
+        let path = dir.join("install.lock");
+        for _ in 0..2 {
+            match std::fs::OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .open(&path)
+            {
+                Ok(mut f) => {
+                    let _ = write!(f, "{}", std::process::id());
+                    return Ok(Self(path));
+                }
+                Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
+                    let alive = std::fs::read_to_string(&path)
+                        .ok()
+                        .and_then(|t| t.trim().parse::<u32>().ok())
+                        .is_some_and(|pid| Path::new(&format!("/proc/{pid}")).exists());
+                    if alive {
+                        return Err("ya hay otra actualización en curso".into());
+                    }
+                    let _ = std::fs::remove_file(&path);
+                }
+                Err(e) => return Err(format!("no se pudo bloquear la actualización: {e}")),
+            }
+        }
+        Err("ya hay otra actualización en curso".into())
+    }
+}
+
+impl Drop for InstallLock {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_file(&self.0);
+    }
+}
+
 /// Descarga, verifica (firma + sha256) e instala la última versión. `prompt`: permitir
 /// pedir permisos con `pkexec` (solo cuando lo inicia el usuario desde la interfaz).
 pub fn install(status: &UpdateStatus, prompt: bool) -> Result<(), String> {
@@ -624,7 +749,7 @@ pub fn install(status: &UpdateStatus, prompt: bool) -> Result<(), String> {
         return Err("etiqueta de versión no válida".into());
     }
     if !is_newer(&version, CURRENT) {
-        return Ok(());
+        return Err(UP_TO_DATE.into());
     }
     let name = asset_name(kind, &version).ok_or("tipo de instalación no actualizable")?;
     let asset_url = rel
@@ -637,6 +762,7 @@ pub fn install(status: &UpdateStatus, prompt: bool) -> Result<(), String> {
         .url("SHA256SUMS.minisig")
         .ok_or("versión sin firma, no se instala")?;
 
+    let _lock = InstallLock::acquire(&work_dir())?;
     let dir = private_dir(&work_dir().join(&version))?;
     let result = (|| {
         let sums = http_get(sums_url)?;
@@ -739,6 +865,55 @@ mod tests {
             local_prefix_in(std::slice::from_ref(&d), &none, &exe, &none),
             Some(d.clone())
         );
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn exe_borrado() {
+        assert_eq!(
+            strip_deleted(Path::new("/usr/bin/display00d (deleted)")),
+            PathBuf::from("/usr/bin/display00d")
+        );
+        assert_eq!(
+            strip_deleted(Path::new("/usr/bin/display00d")),
+            PathBuf::from("/usr/bin/display00d")
+        );
+    }
+
+    #[test]
+    fn frescura() {
+        assert!(is_fresh(1000, 1000 + CHECK_EVERY - 1));
+        assert!(!is_fresh(1000, 1000 + CHECK_EVERY));
+        // Marca en el futuro (reloj desajustado): no vale.
+        assert!(!is_fresh(5000, 1000));
+    }
+
+    #[test]
+    fn release_completa() {
+        let a = |n: &str| Asset {
+            name: n.into(),
+            browser_download_url: format!("https://x/{n}"),
+        };
+        let mut r = Release {
+            tag_name: "v1.0.0".into(),
+            assets: vec![a("SHA256SUMS")],
+        };
+        assert!(!r.is_complete());
+        r.assets.push(a("SHA256SUMS.minisig"));
+        assert!(r.is_complete());
+    }
+
+    #[test]
+    fn bloqueo_exclusivo_y_huerfano() {
+        let d = std::env::temp_dir().join(format!("d00-lock-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        let l = InstallLock::acquire(&d).unwrap();
+        assert!(InstallLock::acquire(&d).is_err());
+        drop(l);
+        assert!(InstallLock::acquire(&d).is_ok());
+        // Bloqueo de un proceso que ya no existe: se recupera.
+        std::fs::write(d.join("install.lock"), "4194999").unwrap();
+        assert!(InstallLock::acquire(&d).is_ok());
         let _ = std::fs::remove_dir_all(&d);
     }
 

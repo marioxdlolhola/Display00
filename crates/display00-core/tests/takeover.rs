@@ -12,6 +12,7 @@ static HOME_LOCK: Mutex<()> = Mutex::new(());
 struct Tmp(PathBuf);
 impl Tmp {
     fn new() -> Self {
+        backup_root();
         let n = COUNTER.fetch_add(1, Ordering::SeqCst);
         let p = std::env::temp_dir().join(format!(
             "display00-takeover-it-{}-{}",
@@ -46,16 +47,38 @@ fn kinds(c: &[Conflict]) -> Vec<ConflictKind> {
 }
 
 fn backups_of(dir: &Path, name: &str) -> Vec<PathBuf> {
-    fs::read_dir(dir)
-        .unwrap()
-        .flatten()
-        .map(|e| e.path())
+    // Las copias van a DISPLAY00_BACKUP_DIR, con la ruta real del original en el nombre.
+    let want = format!(
+        "{}.display00-bak-",
+        fs::canonicalize(dir)
+            .unwrap()
+            .join(name)
+            .to_string_lossy()
+            .replace('/', "%")
+    );
+    fs::read_dir(backup_root())
+        .map(|r| r.flatten().map(|e| e.path()).collect::<Vec<_>>())
+        .unwrap_or_default()
+        .into_iter()
         .filter(|p| {
             p.file_name()
                 .and_then(|n| n.to_str())
-                .is_some_and(|n| n.starts_with(&format!("{name}.display00-bak-")))
+                .is_some_and(|n| n.starts_with(&want))
         })
         .collect()
+}
+
+fn backup_root() -> PathBuf {
+    static ONCE: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
+    ONCE.get_or_init(|| {
+        let p =
+            std::env::temp_dir().join(format!("display00-takeover-it-bak-{}", std::process::id()));
+        let _ = fs::create_dir_all(&p);
+        // SAFETY: se fija antes de cualquier uso concurrente (OnceLock) y nadie más lo cambia.
+        unsafe { std::env::set_var("DISPLAY00_BACKUP_DIR", &p) };
+        p
+    })
+    .clone()
 }
 
 fn with_home<R>(home: &Path, f: impl FnOnce() -> R) -> R {

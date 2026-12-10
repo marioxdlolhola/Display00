@@ -83,10 +83,10 @@ impl SavedOutput {
 
     fn to_lua(&self) -> String {
         format!(
-            "hl.monitor({{ output = {:?}, mode = {:?}, position = {:?}, scale = {}, transform = {}, vrr = {}, disabled = false }})",
-            self.output,
-            self.mode,
-            self.position,
+            "hl.monitor({{ output = {}, mode = {}, position = {}, scale = {}, transform = {}, vrr = {}, disabled = false }})",
+            crate::ipc::lua_quote(&self.output),
+            crate::ipc::lua_quote(&self.mode),
+            crate::ipc::lua_quote(&self.position),
             self.scale,
             self.transform,
             u8::from(self.vrr)
@@ -223,8 +223,8 @@ impl Clamshell {
         ));
         self.hypr.apply_monitor_cmds(&[MonitorCmd {
             lua: format!(
-                "hl.monitor({{ output = {:?}, disabled = true }})",
-                m.output_id()
+                "hl.monitor({{ output = {}, disabled = true }})",
+                crate::ipc::lua_quote(&m.output_id())
             ),
             classic: format!("{},disable", m.output_id()),
         }])?;

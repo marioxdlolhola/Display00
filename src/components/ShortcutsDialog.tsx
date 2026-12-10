@@ -1,4 +1,4 @@
-import { useEffect } from "react";
+import { useDialog } from "../lib/useDialog";
 import "./dialogs.css";
 
 const KEYS: [string[], string][] = [
@@ -12,15 +12,12 @@ const KEYS: [string[], string][] = [
 ];
 
 export function ShortcutsDialog({ onClose }: { onClose: () => void }) {
-  useEffect(() => {
-    const onKey = (e: KeyboardEvent) => e.key === "Escape" && onClose();
-    window.addEventListener("keydown", onKey);
-    return () => window.removeEventListener("keydown", onKey);
-  }, [onClose]);
+  const ref = useDialog<HTMLDivElement>(onClose);
 
   return (
     <div className="dlg-backdrop" onClick={onClose}>
       <div
+        ref={ref}
         className="dlg"
         role="dialog"
         aria-modal="true"

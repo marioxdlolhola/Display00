@@ -52,4 +52,5 @@ export const updateStatus = (): Promise<UpdateStatus | null> =>
 
 export const checkUpdates = () => invoke<UpdateStatus>("check_updates");
 
-export const installUpdate = () => invoke<void>("install_update");
+/** `true` si se instaló una versión nueva, `false` si ya estaba al día. */
+export const installUpdate = () => invoke<boolean>("install_update");

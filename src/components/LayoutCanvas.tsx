@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from "react";
+import { fitView } from "../lib/keys";
 import { type Guide, type Rect, settle, snapMove } from "../lib/snap";
 import { logicalSize, type Monitor } from "../lib/types";
 import { friendlyName } from "./MonitorPanel";
@@ -21,7 +22,7 @@ const ROT = ["", "↻ 90°", "↻ 180°", "↻ 270°"];
 export function LayoutCanvas({ monitors, loaded, fitKey, onRetry, selected, onSelect, onMove }: Props) {
   const ref = useRef<HTMLDivElement>(null);
   const [box, setBox] = useState({ w: 800, h: 500 });
-  const drag = useRef<{ id: number; dx: number; dy: number } | null>(null);
+  const drag = useRef<{ id: number; dx: number; dy: number; moved: boolean } | null>(null);
   const [guides, setGuides] = useState<Guide[]>([]);
   const [free, setFree] = useState(false); // Ctrl pulsado durante el arrastre
 
@@ -44,19 +45,11 @@ export function LayoutCanvas({ monitors, loaded, fitKey, onRetry, selected, onSe
 
   // Encuadre: calcula escala y desplazamiento para que todo quepa en el lienzo.
   const view = useMemo(() => {
-    const rects = monitors.map((m) => ({ m, ...logicalSize(m) }));
-    if (rects.length === 0) return { k: 0.1, ox: 0, oy: 0 };
-    const minX = Math.min(...rects.map((r) => r.m.x));
-    const minY = Math.min(...rects.map((r) => r.m.y));
-    const maxX = Math.max(...rects.map((r) => r.m.x + r.w));
-    const maxY = Math.max(...rects.map((r) => r.m.y + r.h));
-    // margen extra para poder arrastrar
-    const spanW = (maxX - minX) * 1.4;
-    const spanH = (maxY - minY) * 1.4;
-    const k = Math.min((box.w - PADDING * 2) / spanW, (box.h - PADDING * 2) / spanH);
-    const ox = (box.w - (maxX - minX) * k) / 2 - minX * k;
-    const oy = (box.h - (maxY - minY) * k) / 2 - minY * k;
-    return { k, ox, oy };
+    return fitView(
+      monitors.map((m) => ({ x: m.x, y: m.y, ...logicalSize(m) })),
+      box,
+      PADDING,
+    );
     // El encuadre solo se recalcula al cambiar el tamaño de la ventana, de las pantallas
     // o `fitKey` (organizar, recargar), para que la vista no "salte" mientras se arrastra.
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -75,7 +68,8 @@ export function LayoutCanvas({ monitors, loaded, fitKey, onRetry, selected, onSe
     drag.current = null;
     setGuides([]);
     setFree(false);
-    if (!d || ctrl) return;
+    // Un simple clic (sin arrastrar) no debe recolocar la pantalla.
+    if (!d || ctrl || !d.moved) return;
     const me = monitors.find((m) => m.id === d.id);
     if (!me) return;
     // Al soltar: nunca dejarla suelta ni encima de otra.
@@ -99,6 +93,7 @@ export function LayoutCanvas({ monitors, loaded, fitKey, onRetry, selected, onSe
         if (!drag.current) return;
         const p = toLayout(e);
         const { id, dx, dy } = drag.current;
+        drag.current.moved = true;
         const me = monitors.find((m) => m.id === id);
         if (!me) return;
         const x = Math.round(p.x - dx);
@@ -180,9 +175,9 @@ export function LayoutCanvas({ monitors, loaded, fitKey, onRetry, selected, onSe
             onPointerDown={(e) => {
               e.currentTarget.parentElement!.setPointerCapture(e.pointerId);
               onSelect(m.id);
-              if (source || m.disabled) return; // espejos y desactivadas no se arrastran
+              if (e.button !== 0 || source || m.disabled) return; // espejos y desactivadas no se arrastran
               const p = toLayout(e);
-              drag.current = { id: m.id, dx: p.x - m.x, dy: p.y - m.y };
+              drag.current = { id: m.id, dx: p.x - m.x, dy: p.y - m.y, moved: false };
             }}
           >
             <span className="monitor-name">{friendlyName(m)}</span>

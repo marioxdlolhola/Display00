@@ -12,7 +12,7 @@ src-tauri/                App Tauri 2 (binario `display00`): lib.rs (comandos), 
 crates/display00-core/    Lógica compartida (sin UI)
   ipc.rs                  Sockets de Hyprland, detección Lua/clásico, hyprctl
   monitor.rs              Modelo de monitor
-  config.rs               Generación/lectura de monitors.lua|conf, include, .bak
+  config.rs               Generación/lectura de monitors.lua|conf, include, copias (backups)
   modes.rs                Modos "de PC" en HDMI (rango de color)
   profiles.rs             Memoria por monitor (EDID) y por combinación
   settings.rs             settings.json
@@ -84,7 +84,7 @@ Los paquetes los genera Tauri (`bundle.targets`: deb, rpm, appimage) con `pnpm t
 
 ### Proceso de release
 
-0. Añade a `CHANGELOG.md` una sección `## [X.Y.Z] - YYYY-MM-DD` (con `### Novedades`, `### Mejoras`, `### Correcciones`) antes de etiquetar: es lo que ve el usuario en la ventana "Novedades" y el cuerpo de la release; el workflow falla si falta. Las versiones suben de parche (0.4.1, 0.4.2…).
+0. Añade a `CHANGELOG.md` una sección `## [X.Y.Z] - YYYY-MM-DD` (con `### Novedades`, `### Mejoras`, `### Correcciones`) antes de etiquetar: es lo que ve el usuario en la ventana "Novedades" y el cuerpo de la release; el workflow falla si falta. Las versiones suben de parche (0.4.2, 0.4.3…).
 1. Sube la versión en todos estos sitios: `src-tauri/tauri.conf.json` (`version`), `package.json`, `Cargo.toml` (`[workspace.package] version`; `src-tauri/Cargo.toml` también tiene versión propia) y `version` en `flake.nix`. Actualiza también `pkgver` en `packaging/arch/PKGBUILD`.
 2. Commit y etiqueta:
 
