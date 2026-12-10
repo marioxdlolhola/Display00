@@ -359,36 +359,160 @@ fn watch_binary_replaced() {
     });
 }
 
+/// Cada cuánto despierta el vigilante (barato: sin red salvo que toque).
+const UPDATE_TICK: u64 = 300;
+const UPDATE_FIRST: u64 = 120;
+const UPDATE_RESUME: u64 = 60;
+const UPDATE_EVERY: u64 = 3600;
+const UPDATE_RETRY: u64 = 600;
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum CheckOutcome {
+    Ok,
+    Failed,
+}
+
+/// Planificador de comprobaciones basado en el reloj de pared: la suspensión y los
+/// reinicios del servicio no retrasan la próxima consulta.
+#[derive(Debug)]
+struct UpdateSchedule {
+    next_at: u64,
+    last_tick: u64,
+    errors: u32,
+}
+
+impl UpdateSchedule {
+    fn new(now: u64, last_check: Option<u64>) -> Self {
+        let by_state = last_check
+            .filter(|&t| t <= now)
+            .map_or(0, |t| t + UPDATE_EVERY);
+        Self {
+            next_at: (now + UPDATE_FIRST).max(by_state),
+            last_tick: now,
+            errors: 0,
+        }
+    }
+
+    /// ¿Toca consultar ahora? Si el reloj saltó mucho más de lo dormido (suspensión),
+    /// se adelanta la consulta para tras la reconexión.
+    fn due(&mut self, now: u64) -> bool {
+        let resumed = now > self.last_tick + 2 * UPDATE_TICK;
+        self.last_tick = now;
+        if resumed {
+            self.next_at = self.next_at.min(now + UPDATE_RESUME);
+        }
+        // Reloj retrasado más de una hora respecto a lo previsto: replanificar.
+        if self.next_at > now + 2 * UPDATE_EVERY {
+            self.next_at = now + UPDATE_EVERY;
+        }
+        now >= self.next_at
+    }
+
+    /// Registra el resultado: 1 h si fue bien; si falló, 10 min con retroceso hasta 1 h.
+    fn done(&mut self, now: u64, outcome: CheckOutcome) {
+        let wait = match outcome {
+            CheckOutcome::Ok => {
+                self.errors = 0;
+                UPDATE_EVERY
+            }
+            CheckOutcome::Failed => {
+                self.errors = self.errors.saturating_add(1);
+                (UPDATE_RETRY << (self.errors - 1).min(3)).min(UPDATE_EVERY)
+            }
+        };
+        self.next_at = now + wait;
+        // Lo que durara la consulta (descarga) no es una suspensión.
+        self.last_tick = now;
+    }
+}
+
+fn wall_now() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs())
+}
+
 /// Comprueba actualizaciones del AppImage / instalación local (en silencio).
 fn watch_updates() {
     thread::spawn(|| {
-        thread::sleep(Duration::from_secs(120));
+        let mut sched =
+            UpdateSchedule::new(wall_now(), update::cached().and_then(|c| c.last_check));
+        let mut last_msg: Option<String> = None;
+        let mut installed: Option<String> = None;
         loop {
-            if Settings::load().auto_update {
-                auto_update_once();
+            thread::sleep(Duration::from_secs(UPDATE_TICK));
+            let now = wall_now();
+            if sched.due(now) {
+                let outcome = if Settings::load().auto_update {
+                    auto_update_once(&mut last_msg, &mut installed)
+                } else {
+                    CheckOutcome::Ok
+                };
+                sched.done(wall_now(), outcome);
             }
-            thread::sleep(Duration::from_secs(6 * 3600));
         }
     });
 }
 
-fn auto_update_once() {
+/// Registra `msg` solo si cambia respecto a la última vez.
+fn log_changed(last: &mut Option<String>, msg: String) {
+    if last.as_deref() != Some(&msg) {
+        log(&msg);
+        *last = Some(msg);
+    }
+}
+
+/// `installed`: versión ya instalada por este proceso; si el reinicio no llegó a
+/// producirse, no se vuelve a descargar cada hora.
+fn auto_update_once(last_msg: &mut Option<String>, installed: &mut Option<String>) -> CheckOutcome {
     let kind = update::detect_install_kind();
     let silent =
         kind == InstallKind::AppImage || (kind == InstallKind::Local && !update::local_is_system());
     if !silent {
-        return;
+        return CheckOutcome::Ok;
     }
-    match update::check() {
-        Ok(st) if st.available => match update::install(&st, false) {
-            Ok(()) => log(&format!(
-                "[Display00] actualizado a v{}",
-                st.latest.unwrap_or_default()
-            )),
-            Err(e) => log(&format!("error al actualizar: {e}")),
-        },
-        Ok(_) => {}
-        Err(e) => log(&format!("error al buscar actualizaciones: {e}")),
+    match update::check_now() {
+        Ok(st) if st.error.is_some() => {
+            let e = st.error.unwrap_or_default();
+            log_changed(last_msg, format!("error al buscar actualizaciones: {e}"));
+            CheckOutcome::Failed
+        }
+        Ok(st) if st.available => {
+            let v = st.latest.clone().unwrap_or_default();
+            if installed.as_deref() == Some(&v) {
+                return CheckOutcome::Ok;
+            }
+            log(&format!(
+                "[Display00] nueva versión {v} disponible, instalando…"
+            ));
+            *last_msg = None;
+            match update::install(&st, false) {
+                Ok(()) => {
+                    log(&format!("[Display00] actualizado a v{v}"));
+                    *installed = Some(v);
+                    CheckOutcome::Ok
+                }
+                Err(e) if e == update::UP_TO_DATE => CheckOutcome::Ok,
+                Err(e) => {
+                    log(&format!("error al actualizar: {e}"));
+                    CheckOutcome::Failed
+                }
+            }
+        }
+        Ok(st) => {
+            log_changed(
+                last_msg,
+                format!(
+                    "buscando actualizaciones: al día ({})",
+                    st.latest.unwrap_or_else(|| update::CURRENT.into())
+                ),
+            );
+            CheckOutcome::Ok
+        }
+        Err(e) => {
+            log_changed(last_msg, format!("error al buscar actualizaciones: {e}"));
+            CheckOutcome::Failed
+        }
     }
 }
 
@@ -493,6 +617,76 @@ fn main() {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn planificador_primera_consulta_y_estado() {
+        assert_eq!(UpdateSchedule::new(1000, None).next_at, 1000 + UPDATE_FIRST);
+        // Consulta reciente guardada: espera a que cumpla la hora.
+        assert_eq!(
+            UpdateSchedule::new(1000, Some(900)).next_at,
+            900 + UPDATE_EVERY
+        );
+        // Marca en el futuro o antigua: primera consulta normal.
+        assert_eq!(
+            UpdateSchedule::new(1000, Some(5000)).next_at,
+            1000 + UPDATE_FIRST
+        );
+        assert_eq!(
+            UpdateSchedule::new(100_000, Some(10)).next_at,
+            100_000 + UPDATE_FIRST
+        );
+    }
+
+    #[test]
+    fn planificador_intervalos_y_retroceso() {
+        let mut s = UpdateSchedule::new(0, None);
+        assert!(!s.due(UPDATE_TICK - 200));
+        assert!(s.due(UPDATE_TICK));
+        s.done(UPDATE_TICK, CheckOutcome::Ok);
+        assert_eq!(s.next_at, UPDATE_TICK + UPDATE_EVERY);
+        let t = 10_000;
+        let waits: Vec<u64> = (0..6)
+            .map(|_| {
+                s.done(t, CheckOutcome::Failed);
+                s.next_at - t
+            })
+            .collect();
+        assert_eq!(waits, [600, 1200, 2400, 3600, 3600, 3600]);
+        s.done(t, CheckOutcome::Ok);
+        s.done(t, CheckOutcome::Failed);
+        assert_eq!(s.next_at - t, UPDATE_RETRY);
+    }
+
+    #[test]
+    fn planificador_detecta_reanudacion() {
+        let mut s = UpdateSchedule::new(0, None);
+        s.done(0, CheckOutcome::Ok);
+        assert!(!s.due(UPDATE_TICK));
+        // Suspensión de 40 min: el reloj salta; consulta en ~1 min, no en 20.
+        let wake = UPDATE_TICK + 2400;
+        assert!(!s.due(wake));
+        assert_eq!(s.next_at, wake + UPDATE_RESUME);
+        assert!(s.due(wake + UPDATE_RESUME));
+    }
+
+    #[test]
+    fn consulta_larga_no_cuenta_como_suspension() {
+        let mut s = UpdateSchedule::new(0, None);
+        assert!(s.due(UPDATE_TICK));
+        // La consulta tardó 900 s; al terminar, el siguiente despertar no es una reanudación.
+        s.done(UPDATE_TICK + 900, CheckOutcome::Failed);
+        let next = s.next_at;
+        assert!(!s.due(UPDATE_TICK + 900 + UPDATE_TICK));
+        assert_eq!(s.next_at, next);
+    }
+
+    #[test]
+    fn planificador_reloj_atrasado() {
+        let mut s = UpdateSchedule::new(1_000_000, None);
+        s.next_at = 1_000_000 + 10 * UPDATE_EVERY;
+        assert!(!s.due(1_000_000 + UPDATE_TICK));
+        assert_eq!(s.next_at, 1_000_000 + UPDATE_TICK + UPDATE_EVERY);
+    }
 
     #[test]
     fn auto_update_desactivado_por_cualquier_usuario() {

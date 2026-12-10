@@ -3,6 +3,12 @@
 Todos los cambios relevantes de Display00 se documentan en este archivo.
 El formato sigue [Keep a Changelog](https://keepachangelog.com/es-ES/1.1.0/).
 
+## [0.4.5] - 2026-12-10
+
+### Correcciones
+
+- Las actualizaciones automáticas ya no se retrasan horas si el equipo se suspende: se comprueba al volver de la suspensión y cada hora.
+
 ## [0.4.4] - 2026-12-10
 
 ### Novedades

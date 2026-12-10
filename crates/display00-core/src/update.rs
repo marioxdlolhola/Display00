@@ -14,7 +14,7 @@ use crate::service;
 
 const REPO: &str = "marioxdlolhola/Display00";
 const PUBKEY: &str = include_str!("../../../packaging/minisign.pub");
-const CHECK_EVERY: u64 = 6 * 3600;
+const CHECK_EVERY: u64 = 3600;
 /// Error de [`install`] cuando ya no hay nada que instalar (no es un fallo real).
 pub const UP_TO_DATE: &str = "ya está al día";
 pub const CURRENT: &str = env!("CARGO_PKG_VERSION");
@@ -277,7 +277,7 @@ fn is_root() -> bool {
 }
 
 // ---------------------------------------------------------------------------
-// Estado en disco (limita las consultas a una cada 6 h)
+// Estado en disco (limita las consultas a una por hora)
 // ---------------------------------------------------------------------------
 
 #[derive(Serialize, Deserialize, Default)]
@@ -340,7 +340,7 @@ fn is_fresh(last: u64, now: u64) -> bool {
     last <= now && now - last < CHECK_EVERY
 }
 
-/// Consulta como mucho cada 6 h; entre medias devuelve lo guardado.
+/// Consulta como mucho cada hora; entre medias devuelve lo guardado.
 pub fn check() -> Result<UpdateStatus, String> {
     let s = load_state();
     if s.last_check.is_some_and(|t| is_fresh(t, now()))
@@ -437,6 +437,8 @@ fn http_get(url: &str) -> Result<Vec<u8>, String> {
             "10485760",
             "-A",
             "Display00-updater",
+            "-H",
+            "Cache-Control: no-cache",
             url,
         ])
         .stdin(Stdio::null())
@@ -455,6 +457,7 @@ fn http_get(url: &str) -> Result<Vec<u8>, String> {
             "--https-only",
             "-U",
             "Display00-updater",
+            "--header=Cache-Control: no-cache",
             url,
         ])
         .stdin(Stdio::null())
