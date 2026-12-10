@@ -363,3 +363,14 @@ fieldset.plain:disabled { opacity: .45; }
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after { animation: none !important; transition: none !important; }
 }
+
+/* ------------------------------------------------ Imán: guías de enganche */
+.guide { position: absolute; pointer-events: none; z-index: 3; background: var(--accent); opacity: .8; }
+.guide-x { top: 0; bottom: 0; width: 1px; }
+.guide-y { left: 0; right: 0; height: 1px; }
+.monitor.dragging { z-index: 4; transition: none; box-shadow: 0 0 0 4px var(--accent-ring), var(--shadow-lg); }
+.canvas-hint kbd {
+  font: 10.5px var(--font-mono); padding: 1px 5px; border-radius: var(--r-xs);
+  border: 1px solid var(--border-strong); border-bottom-width: 2px;
+  background: var(--surface); color: var(--text-2);
+}

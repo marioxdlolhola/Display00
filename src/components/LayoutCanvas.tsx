@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from "react";
+import { type Guide, type Rect, settle, snapMove } from "../lib/snap";
 import { logicalSize, type Monitor } from "../lib/types";
 import { friendlyName } from "./MonitorPanel";
 
@@ -9,13 +10,16 @@ interface Props {
   onMove: (id: number, x: number, y: number) => void;
 }
 
-const SNAP = 40; // distancia (px de layout) para pegar bordes
+/** Distancia de enganche en píxeles de PANTALLA (independiente del zoom del lienzo). */
+const SNAP_PX = 24;
 const PADDING = 48;
 
 export function LayoutCanvas({ monitors, selected, onSelect, onMove }: Props) {
   const ref = useRef<HTMLDivElement>(null);
   const [box, setBox] = useState({ w: 800, h: 500 });
   const drag = useRef<{ id: number; dx: number; dy: number } | null>(null);
+  const [guides, setGuides] = useState<Guide[]>([]);
+  const [free, setFree] = useState(false); // Ctrl pulsado durante el arrastre
 
   useEffect(() => {
     const el = ref.current;
@@ -47,22 +51,25 @@ export function LayoutCanvas({ monitors, selected, onSelect, onMove }: Props) {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [box, monitors.length]);
 
-  const snap = (id: number, x: number, y: number) => {
-    const me = monitors.find((m) => m.id === id)!;
-    const { w, h } = logicalSize(me);
-    let bx = x;
-    let by = y;
-    let bestX = SNAP;
-    let bestY = SNAP;
-    for (const o of monitors) {
-      if (o.id === id || o.disabled || o.mirror) continue;
-      const os = logicalSize(o);
-      const xs = [o.x - w, o.x + os.w, o.x, o.x + os.w - w];
-      const ys = [o.y - h, o.y + os.h, o.y, o.y + os.h - h];
-      for (const cx of xs) if (Math.abs(cx - x) < bestX) { bestX = Math.abs(cx - x); bx = cx; }
-      for (const cy of ys) if (Math.abs(cy - y) < bestY) { bestY = Math.abs(cy - y); by = cy; }
-    }
-    return { x: Math.round(bx), y: Math.round(by) };
+  const rectOf = (m: Monitor, x = m.x, y = m.y): Rect => {
+    const { w, h } = logicalSize(m);
+    return { x, y, w, h };
+  };
+  // Referencias para el imán: todas las demás pantallas salvo los espejos.
+  const othersOf = (id: number) =>
+    monitors.filter((o) => o.id !== id && !o.mirror).map((o) => rectOf(o));
+
+  const endDrag = (ctrl: boolean) => {
+    const d = drag.current;
+    drag.current = null;
+    setGuides([]);
+    setFree(false);
+    if (!d || ctrl) return;
+    const me = monitors.find((m) => m.id === d.id);
+    if (!me) return;
+    // Al soltar: nunca dejarla suelta ni encima de otra.
+    const p = settle(rectOf(me), othersOf(me.id));
+    if (p.x !== me.x || p.y !== me.y) onMove(me.id, p.x, p.y);
   };
 
   const toLayout = (e: React.PointerEvent) => {
@@ -81,20 +88,47 @@ export function LayoutCanvas({ monitors, selected, onSelect, onMove }: Props) {
         if (!drag.current) return;
         const p = toLayout(e);
         const { id, dx, dy } = drag.current;
-        const s = snap(id, p.x - dx, p.y - dy);
+        const me = monitors.find((m) => m.id === id);
+        if (!me) return;
+        const x = Math.round(p.x - dx);
+        const y = Math.round(p.y - dy);
+        setFree(e.ctrlKey);
+        if (e.ctrlKey) {
+          setGuides([]);
+          onMove(id, x, y);
+          return;
+        }
+        const s = snapMove(rectOf(me, x, y), othersOf(id), SNAP_PX / view.k);
+        setGuides(s.guides);
         onMove(id, s.x, s.y);
       }}
-      onPointerUp={() => (drag.current = null)}
-      onPointerLeave={() => (drag.current = null)}
+      onPointerUp={(e) => endDrag(e.ctrlKey)}
+      onPointerCancel={() => endDrag(true)}
     >
       <div className="canvas-grid" />
       {monitors.length === 0 ? (
         <p className="canvas-empty">No se detecta ninguna pantalla</p>
       ) : (
         <p className="canvas-hint">
-          Arrastra las pantallas para colocarlas · los bordes se ajustan solos
+          {free ? (
+            <>Movimiento libre</>
+          ) : (
+            <>
+              Arrastra para colocar · se enganchan solas · mantén <kbd>Ctrl</kbd> para moverlas
+              libremente
+            </>
+          )}
         </p>
       )}
+      {guides.map((g, i) => (
+        <div
+          key={i}
+          className={`guide guide-${g.axis}`}
+          style={
+            g.axis === "x" ? { left: view.ox + g.at * view.k } : { top: view.oy + g.at * view.k }
+          }
+        />
+      ))}
       {monitors.map((m) => {
         // Un espejo se dibuja sobre su origen, desplazado, y no se puede arrastrar.
         const source = m.mirror ? monitors.find((o) => o.name === m.mirror) : undefined;
@@ -107,6 +141,7 @@ export function LayoutCanvas({ monitors, selected, onSelect, onMove }: Props) {
             className={[
               "monitor",
               m.id === selected && "selected",
+              drag.current?.id === m.id && "dragging",
               m.disabled && "disabled",
               m.focused && "focused",
               source && "mirror",
