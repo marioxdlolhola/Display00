@@ -9,8 +9,11 @@ pub enum Lid {
 /// `None` si el equipo no expone la tapa (sobremesa) o no se puede leer.
 pub fn state() -> Option<Lid> {
     let dir = std::fs::read_dir("/proc/acpi/button/lid").ok()?;
-    for entry in dir.flatten() {
-        let Ok(s) = std::fs::read_to_string(entry.path().join("state")) else {
+    // `LID`, `LID0`, `LID1`...: orden estable, el primero legible manda.
+    let mut entries: Vec<_> = dir.flatten().map(|e| e.path()).collect();
+    entries.sort();
+    for entry in entries {
+        let Ok(s) = std::fs::read_to_string(entry.join("state")) else {
             continue;
         };
         if s.contains("closed") {

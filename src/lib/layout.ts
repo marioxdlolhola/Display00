@@ -57,3 +57,19 @@ export function parseCoord(s: string): number | null {
   const n = Number(s);
   return Number.isSafeInteger(n) && Math.abs(n) <= 100000 ? n : null;
 }
+
+/** Motivo por el que una disposición no debe aplicarse (null si es válida): sin ninguna
+ *  pantalla activa o con duplicados a sí misma, a una desactivada o en cadena/círculo
+ *  dejaría Hyprland sin imagen. */
+export function layoutProblem(ms: { name: string; disabled: boolean; mirror: string | null }[]): string | null {
+  if (ms.length === 0) return "No hay pantallas que aplicar";
+  if (ms.every((m) => m.disabled)) return "Debe quedar al menos una pantalla activa";
+  for (const m of ms) {
+    if (m.disabled || !m.mirror) continue;
+    const src = ms.find((o) => o.name === m.mirror);
+    if (m.mirror === m.name || !src || src.disabled || src.mirror) {
+      return `${m.name} no puede duplicar ${m.mirror}: elige otra pantalla activa que no sea un duplicado`;
+    }
+  }
+  return null;
+}

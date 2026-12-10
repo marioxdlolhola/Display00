@@ -66,6 +66,29 @@ impl SavedOutput {
         }
     }
 
+    /// Corrige valores imposibles (estado corrupto u obsoleto) que dejarían la pantalla
+    /// sin imagen: modo vacío, posición mal formada, escala no válida.
+    fn sanitized(mut self) -> Self {
+        let pos_ok = self.position == "auto"
+            || self
+                .position
+                .split_once('x')
+                .is_some_and(|(x, y)| x.parse::<i32>().is_ok() && y.parse::<i32>().is_ok());
+        if !pos_ok {
+            self.position = "auto".into();
+        }
+        if self.mode.trim().is_empty() {
+            self.mode = "preferred".into();
+        }
+        if !self.scale.is_finite() || self.scale <= 0.0 {
+            self.scale = 1.0;
+        }
+        if self.transform > 7 {
+            self.transform = 0;
+        }
+        self
+    }
+
     fn cmd(&self) -> MonitorCmd {
         MonitorCmd {
             lua: self.to_lua(),
@@ -96,11 +119,11 @@ impl SavedOutput {
 
 /// Estado persistente (sobrevive a reinicios del daemon).
 #[derive(Debug, Default, Serialize, Deserialize)]
+#[serde(default)]
 struct State {
     disabled_by_us: bool,
     dpms_off_by_us: bool,
     /// Pantallas que duplicaban la interna y dejamos de duplicar al cerrar la tapa.
-    #[serde(default)]
     unmirrored: Vec<String>,
     saved: Option<SavedOutput>,
 }
@@ -121,6 +144,8 @@ pub const SETTLE: Duration = Duration::from_millis(1500);
 pub struct Clamshell {
     hypr: Hyprland,
     state: State,
+    /// Último contenido escrito en disco (para no reescribir el estado sin cambios).
+    last_saved: Option<String>,
     last_lid: Option<Lid>,
     /// Último conjunto de salidas visto (nombre, desactivada) y cuándo cambió.
     outputs: Vec<(String, bool)>,
@@ -142,6 +167,7 @@ impl Clamshell {
         Self {
             hypr,
             state,
+            last_saved: None,
             last_lid: None,
             outputs: Vec::new(),
             changed_at: Instant::now(),
@@ -166,15 +192,23 @@ impl Clamshell {
         self.last_lid
     }
 
-    fn save(&self) {
+    fn save(&mut self) {
+        let Ok(json) = serde_json::to_string_pretty(&self.state) else {
+            return;
+        };
+        if self.last_saved.as_deref() == Some(json.as_str()) {
+            return;
+        }
         let p = state_path();
         if let Some(dir) = p.parent() {
             let _ = std::fs::create_dir_all(dir);
         }
-        if let Ok(json) = serde_json::to_string_pretty(&self.state) {
-            let tmp = p.with_extension("json.new");
-            if std::fs::write(&tmp, json).is_ok() {
-                let _ = std::fs::rename(tmp, p);
+        let tmp = p.with_extension("json.new");
+        match std::fs::write(&tmp, &json).and_then(|()| std::fs::rename(&tmp, &p)) {
+            Ok(()) => self.last_saved = Some(json),
+            Err(e) => {
+                let _ = std::fs::remove_file(&tmp);
+                log(&format!("no se pudo guardar el estado del modo tapa: {e}"));
             }
         }
     }
@@ -184,19 +218,34 @@ impl Clamshell {
     }
 
     fn enable_internal(&mut self, m: &Monitor) -> Result<(), String> {
-        let cfg = self
-            .state
-            .saved
-            .clone()
-            .unwrap_or_else(|| SavedOutput::fallback(m));
+        let saved = self.state.saved.clone().map(SavedOutput::sanitized);
+        let fallback = SavedOutput::fallback(m);
+        let cfg = saved.clone().unwrap_or_else(|| fallback.clone());
         log(&format!(
             "activando {} ({} en {})",
             m.name, cfg.mode, cfg.position
         ));
-        self.hypr.apply_monitor_cmds(&[cfg.cmd()])?;
-        self.state.disabled_by_us = false;
+        let mut applied = self.hypr.apply_monitor_cmds(&[cfg.cmd()]);
         // Hyprland necesita un instante para recrear la salida antes de aceptar DPMS.
         sleep(Duration::from_millis(500));
+        // Si el modo guardado ya no es válido, la salida puede seguir apagada: se reintenta
+        // con el modo preferido (nunca quedarse sin imagen por una configuración vieja).
+        let still_off = applied.is_ok()
+            && self
+                .hypr
+                .monitors()
+                .is_ok_and(|ms| ms.iter().any(|x| x.name == m.name && x.disabled));
+        if (applied.is_err() || still_off) && saved.is_some() {
+            log(&format!(
+                "la configuración guardada de {} no se aplicó: se usa el modo preferido",
+                m.name
+            ));
+            applied = self.hypr.apply_monitor_cmds(&[fallback.cmd()]);
+            self.state.saved = None;
+            sleep(Duration::from_millis(500));
+        }
+        applied?;
+        self.state.disabled_by_us = false;
         Ok(())
     }
 
@@ -272,13 +321,22 @@ impl Clamshell {
         }
         let monitors = self.hypr.monitors()?;
         let Some(internal) = monitors.iter().find(|m| m.is_internal()).cloned() else {
+            // Sin pantalla interna no hay nada que restaurar: no dejar marcas huérfanas.
+            self.state.dpms_off_by_us = false;
+            self.state.disabled_by_us = false;
+            self.save();
             return Ok(());
         };
         log("modo tapa desactivado: restaurando la pantalla interna");
+        let mut active = !internal.disabled;
         if internal.disabled && self.state.disabled_by_us {
             self.enable_internal(&internal)?;
+            active = true;
         }
-        self.dpms(&internal, true)?;
+        // DPMS solo sobre una salida activa (sobre una desactivada Hyprland da error).
+        if active {
+            self.dpms(&internal, true)?;
+        }
         self.state.dpms_off_by_us = false;
         self.state.disabled_by_us = false;
         self.save();
@@ -293,7 +351,13 @@ impl Clamshell {
             .take()
             .map(|_| Instant::now() + Duration::from_secs(1));
         let Some(lid) = lid::state() else {
-            return Ok(()); // sin tapa: nada que hacer
+            // Sin tapa legible: si teníamos la interna desactivada o con DPMS apagado, no se
+            // puede saber si sigue cerrada, así que se devuelve a su estado normal.
+            if self.state.disabled_by_us || self.state.dpms_off_by_us {
+                log("no se puede leer la tapa: se restaura la pantalla interna");
+                return self.release();
+            }
+            return Ok(());
         };
         let lid_changed = self.last_lid.is_some_and(|l| l != lid);
         self.last_lid = Some(lid);
@@ -318,9 +382,16 @@ impl Clamshell {
         let Some(internal) = monitors.iter().find(|m| m.is_internal()).cloned() else {
             return Ok(());
         };
-        let external_active = monitors
-            .iter()
-            .any(|m| !m.is_internal() && !m.is_virtual() && !m.disabled);
+        // Un externo sin resolución (aún sin modo) no cuenta: no hay imagen en él.
+        let external_active = monitors.iter().any(|m| {
+            !m.is_internal() && !m.is_virtual() && !m.disabled && m.width > 0 && m.height > 0
+        });
+        // Si la interna está activa, ya no la tenemos desactivada nosotros (reinicio de
+        // Hyprland, recarga o estado obsoleto en disco).
+        if !internal.disabled && self.state.disabled_by_us {
+            self.state.disabled_by_us = false;
+            self.save();
+        }
 
         let now = Instant::now();
         let mut outputs: Vec<(String, bool)> = monitors
@@ -404,7 +475,7 @@ impl Clamshell {
         }
         // ¿Cuándo hay que volver a mirar sin que llegue ningún evento?
         let after = Instant::now();
-        self.wake = if lid == Lid::Closed && !external_active {
+        self.wake = if !external_active && (lid == Lid::Closed || internal_off) {
             if internal_off {
                 let absent = self
                     .absent_since
@@ -508,6 +579,20 @@ pub fn decide_timed(i: &Input, t: &Timing) -> Vec<Action> {
         // El externo ha desaparecido (quizá solo un segundo): esperar antes de tocar nada.
         return if t.external_absent >= GRACE {
             vec![Action::Enable, Action::DpmsOff]
+        } else {
+            vec![]
+        };
+    }
+    // Tapa abierta, interna desactivada a mano y sin ningún externo: Hyprland se quedaría
+    // sin salidas reales (pantalla en negro). Pasada la gracia, se reactiva la interna.
+    if i.lid == Lid::Open
+        && !i.external_active
+        && i.internal_disabled
+        && !i.disabled_by_us
+        && !i.lid_changed
+    {
+        return if t.external_absent >= GRACE {
+            vec![Action::Enable, Action::DpmsOn]
         } else {
             vec![]
         };

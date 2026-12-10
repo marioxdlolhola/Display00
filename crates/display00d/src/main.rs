@@ -15,7 +15,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::sync::mpsc::{self, RecvTimeoutError};
 use std::thread;
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime};
 
 use display00_core::clamshell::{Clamshell, log};
 use display00_core::ipc::Hyprland;
@@ -62,6 +62,35 @@ impl ErrLog {
             self.last = Some((e.clone(), now));
         }
         fresh
+    }
+}
+
+/// Acota los bucles de recarga (`configreloaded` → acción → `configreloaded`): pasado el
+/// límite en la ventana, se deja de reaccionar a las recargas (el ciclo normal sigue).
+#[derive(Default)]
+struct ReloadLimiter {
+    seen: Vec<Instant>,
+    warned: bool,
+}
+
+impl ReloadLimiter {
+    const WINDOW: Duration = Duration::from_secs(30);
+    const MAX: usize = 6;
+
+    /// Registra una recarga; `true` si hay que reaccionar a ella.
+    fn allow(&mut self, now: Instant) -> bool {
+        self.seen
+            .retain(|t| now.saturating_duration_since(*t) < Self::WINDOW);
+        self.seen.push(now);
+        let ok = self.seen.len() <= Self::MAX;
+        if !ok && !self.warned {
+            self.warned = true;
+            log("demasiadas recargas de Hyprland seguidas: se ignoran las siguientes un rato");
+        }
+        if ok {
+            self.warned = false;
+        }
+        ok
     }
 }
 
@@ -252,6 +281,9 @@ fn run_session(hypr: Hyprland, inhibitor: &mut Inhibitor) {
     let has_lid = lid::available();
     d.step(inhibitor);
     let mut last_full = Instant::now();
+    let mut reloads = ReloadLimiter::default();
+    // Segunda comprobación poco después de una reanudación (Hyprland reenciende salidas).
+    let mut recheck: Option<Instant> = None;
 
     loop {
         let settings = Settings::load();
@@ -268,14 +300,36 @@ fn run_session(hypr: Hyprland, inhibitor: &mut Inhibitor) {
         } else {
             AUTO_CHECK
         };
-        let wait = d.clamshell.next_wake().map_or(poll, |t| {
-            t.saturating_duration_since(Instant::now()).min(poll)
-        });
-        match rx.recv_timeout(wait) {
+        let wait = [d.clamshell.next_wake(), recheck]
+            .into_iter()
+            .flatten()
+            .min()
+            .map_or(poll, |t| {
+                t.saturating_duration_since(Instant::now()).min(poll)
+            });
+        // Reloj de pared: salta al reanudar de una suspensión (el monotónico no avanza).
+        let last_wall = SystemTime::now();
+        let received = rx.recv_timeout(wait);
+        let resumed = last_wall
+            .elapsed()
+            .is_ok_and(|e| e > wait + Duration::from_secs(10));
+        if resumed {
+            log("reanudación detectada: se revisan las pantallas");
+            recheck = Some(Instant::now() + Duration::from_secs(3));
+        }
+        match received {
             Ok(first @ (Msg::Event | Msg::Reload)) => {
                 // Los docks y adaptadores generan ráfagas de eventos: agrupar.
                 let mut reload = matches!(first, Msg::Reload);
                 d.clamshell.note_outputs_event();
+                let first_reload = reload;
+                let mut react = reload && reloads.allow(Instant::now());
+                if react && settings.lid_mode {
+                    // Una recarga vuelve a declarar la interna activa: se corrige ya, antes
+                    // de esperar al resto de eventos (con Lua el fichero generado ya la
+                    // declara apagada y esto no se nota). Es idempotente.
+                    let _ = d.clamshell.tick();
+                }
                 thread::sleep(DEBOUNCE);
                 while let Ok(m) = rx.try_recv() {
                     match m {
@@ -288,7 +342,10 @@ fn run_session(hypr: Hyprland, inhibitor: &mut Inhibitor) {
                     }
                     d.clamshell.note_outputs_event();
                 }
-                if reload && Settings::load().auto_configure {
+                if reload && !first_reload {
+                    react = reloads.allow(Instant::now());
+                }
+                if react && Settings::load().auto_configure {
                     // Una recarga resetea las reglas en vivo: reaplicar lo recordado.
                     d.auto.config_reloaded();
                 }
@@ -301,7 +358,13 @@ fn run_session(hypr: Hyprland, inhibitor: &mut Inhibitor) {
             }
             Err(RecvTimeoutError::Timeout) => {
                 let wake_due = d.clamshell.next_wake().is_some_and(|t| t <= Instant::now());
+                let recheck_due = recheck.is_some_and(|t| t <= Instant::now());
+                if recheck_due {
+                    recheck = None;
+                }
                 if wake_due
+                    || resumed
+                    || recheck_due
                     || lid::state() != d.clamshell.last_lid()
                     || last_full.elapsed() >= full_check
                 {
@@ -516,15 +579,41 @@ fn auto_update_once(last_msg: &mut Option<String>, installed: &mut Option<String
     }
 }
 
-/// Ajustes de usuario (`/home/*` y `/root`) que el temporizador de root debe respetar.
+/// Homes de `/etc/passwd` (uid 0 o >= 1000, shell de inicio de sesión y home existente).
+fn passwd_homes(passwd: &str) -> Vec<PathBuf> {
+    passwd
+        .lines()
+        .filter_map(|l| {
+            let f: Vec<&str> = l.split(':').collect();
+            let (home, shell) = (f.get(5)?, f.get(6)?.trim());
+            let uid: u32 = f.get(2)?.parse().ok()?;
+            let login = !shell.is_empty()
+                && !["nologin", "false", "sync", "halt", "shutdown"]
+                    .iter()
+                    .any(|s| shell.ends_with(s));
+            (login && (uid == 0 || uid >= 1000) && home.starts_with('/'))
+                .then(|| PathBuf::from(home))
+        })
+        .filter(|h| h.is_dir())
+        .collect()
+}
+
+/// Ajustes de usuario que el temporizador de root debe respetar: usuarios de
+/// `/etc/passwd` (también `/var/home`, LDAP con home fuera de `/home`...), `/root` y `/home/*`.
 fn user_settings_files() -> Vec<PathBuf> {
-    let mut v = vec![PathBuf::from("/root/.config/display00/settings.json")];
+    let mut homes = vec![PathBuf::from("/root")];
+    homes.extend(passwd_homes(
+        &std::fs::read_to_string("/etc/passwd").unwrap_or_default(),
+    ));
     if let Ok(rd) = std::fs::read_dir("/home") {
-        for e in rd.flatten() {
-            v.push(e.path().join(".config/display00/settings.json"));
-        }
+        homes.extend(rd.flatten().map(|e| e.path()));
     }
-    v
+    homes.sort();
+    homes.dedup();
+    homes
+        .into_iter()
+        .map(|h| h.join(".config/display00/settings.json"))
+        .collect()
 }
 
 /// `true` si algún ajuste de usuario tiene `"autoUpdate": false`.
@@ -700,6 +789,18 @@ mod tests {
             "basura".into()
         ]));
         assert!(auto_update_disabled(vec![on, off]));
+    }
+
+    #[test]
+    fn las_recargas_en_bucle_se_acotan() {
+        let mut l = ReloadLimiter::default();
+        let t = Instant::now();
+        for i in 0..ReloadLimiter::MAX {
+            assert!(l.allow(t + Duration::from_millis(i as u64)), "{i}");
+        }
+        assert!(!l.allow(t + Duration::from_secs(1)));
+        // Pasada la ventana vuelve a reaccionar.
+        assert!(l.allow(t + ReloadLimiter::WINDOW + Duration::from_secs(5)));
     }
 
     #[test]

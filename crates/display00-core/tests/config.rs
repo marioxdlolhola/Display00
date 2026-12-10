@@ -218,13 +218,14 @@ fn render_file_unterminated_block_does_not_panic() {
 }
 
 #[test]
-fn render_file_keeps_mirror_and_disabled_current() {
+fn render_file_keeps_disabled_current_but_drops_mirror_to_it() {
     isolate_env();
     let mut a = m("HDMI-A-2", "Proj", 0);
     a.mirror = Some("eDP-1".into());
     let mut b = m("eDP-1", "Panel", 0);
     b.disabled = true;
     let out = render_file(&[a, b], "", true);
-    assert!(out.contains("mirror = \"eDP-1\""));
+    // Un espejo hacia una salida desactivada dejaría el externo sin imagen.
+    assert!(!out.contains("mirror ="), "{out}");
     assert!(out.contains("disabled = true"));
 }

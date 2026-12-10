@@ -6,6 +6,7 @@ use display00_core::profiles::*;
 const MODES: &[&str] = &[
     "1920x1080@60.00Hz",
     "2560x1440@144.00Hz",
+    "2560x1440@119.98Hz",
     "2560x1440@60.00Hz",
 ];
 

@@ -46,11 +46,33 @@ impl MonitorConf {
     }
 
     fn apply_to(&self, m: &mut Monitor) {
-        m.width = self.width;
-        m.height = self.height;
-        m.refresh_rate = self.refresh;
-        m.scale = self.scale;
-        m.transform = self.transform;
+        // Valores imposibles (fichero editado o corrupto): se conserva lo que hay en vivo.
+        let refresh_ok = self.refresh.is_finite() && self.refresh > 0.0;
+        // Un modo que el monitor ya no ofrece (con la tolerancia de 119,98 ≈ 120 y de los
+        // modelines propios de HDMI) se sustituye por el mejor disponible.
+        let offered = m.available_modes.is_empty()
+            || m.available_modes.iter().any(|s| {
+                crate::modes::parse_mode(s).is_some_and(|(w, h, hz)| {
+                    w == self.width
+                        && h == self.height
+                        && (!refresh_ok || (hz - self.refresh).abs() < 0.6)
+                })
+            });
+        if offered {
+            m.width = self.width;
+            m.height = self.height;
+            if refresh_ok {
+                m.refresh_rate = self.refresh;
+            }
+        } else if let Some((w, h, hz)) = best_mode(m) {
+            (m.width, m.height, m.refresh_rate) = (w, h, hz);
+        }
+        if self.scale.is_finite() && self.scale > 0.0 {
+            m.scale = self.scale;
+        }
+        if self.transform <= 7 {
+            m.transform = self.transform;
+        }
         m.vrr = self.vrr;
     }
 }
@@ -91,6 +113,7 @@ fn tmp_path(p: &std::path::Path) -> PathBuf {
 
 fn path() -> PathBuf {
     std::env::var_os("XDG_CONFIG_HOME")
+        .filter(|v| !v.is_empty())
         .map(PathBuf::from)
         .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".config")))
         .unwrap_or_default()
@@ -100,13 +123,29 @@ fn path() -> PathBuf {
 
 impl Db {
     /// `None` si todavía no existe (primera ejecución).
-    pub fn load() -> Option<Self> {
+    pub fn load() -> Result<Option<Self>, String> {
         let p = path();
-        let text = std::fs::read_to_string(&p).ok()?;
+        let text = match std::fs::read_to_string(&p) {
+            Ok(t) => t,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+            // Permisos, E/S...: no es una primera ejecución; no se debe sobrescribir nada.
+            Err(e) => return Err(format!("No se pudo leer {}: {e}", p.display())),
+        };
         let Ok(mut db) = serde_json::from_str::<Self>(&text) else {
-            // Corrupto: se aparta (no se pierde) y se trata como primera ejecución.
-            let _ = std::fs::rename(&p, p.with_extension("json.corrupt"));
-            return None;
+            // Corrupto: se aparta (no se pierde) y se empieza de cero.
+            let ts = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map_or(0, |d| d.as_secs());
+            let dest = p.with_extension(format!("json.corrupt-{ts}"));
+            eprintln!(
+                "display00: {} está corrupto; se guarda como {} y se empieza de cero",
+                p.display(),
+                dest.display()
+            );
+            return match std::fs::rename(&p, &dest) {
+                Ok(()) => Ok(None),
+                Err(e) => Err(format!("No se pudo apartar el fichero corrupto: {e}")),
+            };
         };
         // Ficheros anteriores sin posiciones por monitor: tomarlas de las disposiciones.
         for profile in db.profiles.values() {
@@ -116,12 +155,14 @@ impl Db {
                     .or_insert(Position { x: p.x, y: p.y });
             }
         }
-        Some(db)
+        Ok(Some(db))
     }
 
     pub fn save(&self) -> Result<(), String> {
         let p = path();
         std::fs::create_dir_all(p.parent().unwrap()).map_err(|e| e.to_string())?;
+        // Si es un enlace (dotfiles), se escribe el destino: `rename` sustituiría el enlace.
+        let p = std::fs::canonicalize(&p).unwrap_or(p);
         let json = serde_json::to_string_pretty(self).map_err(|e| e.to_string())?;
         // Nombre propio por proceso: la app y el daemon pueden guardar a la vez.
         let tmp = tmp_path(&p);
@@ -264,6 +305,64 @@ fn overlaps(a: &Monitor, b: &Monitor) -> bool {
     a.x < b.x + bw && b.x < a.x + aw && a.y < b.y + bh && b.y < a.y + ah
 }
 
+/// Deja el estado deseado en una disposición que Hyprland pueda mostrar: nunca todo
+/// apagado, y los espejos solo de una pantalla activa que no sea a su vez un espejo
+/// (ni de sí misma, ni en cadena, ni de una desactivada: dejarían salidas en negro).
+fn sanitize(desired: &mut [Monitor]) {
+    if let Some(i) = desired
+        .iter()
+        .position(|m| !m.is_internal())
+        .or(Some(0))
+        .filter(|_| !desired.is_empty() && desired.iter().all(|m| m.disabled))
+    {
+        let m = &mut desired[i];
+        m.disabled = false;
+        m.mirror = None;
+        (m.x, m.y) = (0, 0);
+        if (m.width == 0 || m.height == 0)
+            && let Some((w, h, hz)) = best_mode(m)
+        {
+            (m.width, m.height, m.refresh_rate) = (w, h, hz);
+        }
+    }
+    let state: Vec<(String, bool, bool)> = desired
+        .iter()
+        .map(|m| (m.name.clone(), m.disabled, m.mirror.is_some()))
+        .collect();
+    let mut unmirrored = Vec::new();
+    for (i, m) in desired.iter_mut().enumerate() {
+        let Some(src) = m.mirror.clone() else {
+            continue;
+        };
+        let valid = !m.disabled
+            && src != m.name
+            && state
+                .iter()
+                .any(|(n, disabled, mirrors)| *n == src && !disabled && !mirrors);
+        if !valid {
+            m.mirror = None;
+            if !m.disabled {
+                unmirrored.push(i);
+            }
+        }
+    }
+    // Un espejo que deja de serlo ocupaba la posición de su origen: a la derecha de todos.
+    for i in unmirrored {
+        let me = desired[i].clone();
+        let others = || {
+            desired
+                .iter()
+                .enumerate()
+                .filter(|(j, o)| *j != i && !o.disabled && o.mirror.is_none())
+                .map(|(_, o)| o)
+        };
+        if others().any(|o| overlaps(&me, o)) {
+            let x = others().map(|o| o.x + logical_size(o).0).max().unwrap_or(0);
+            (desired[i].x, desired[i].y) = (x, 0);
+        }
+    }
+}
+
 /// Resultado de planificar una combinación de monitores.
 pub struct Plan {
     /// Estado deseado de cada monitor físico.
@@ -282,7 +381,7 @@ pub fn plan(db: &mut Db, monitors: &[Monitor], previous: Option<&[String]>) -> P
     let k = key(&physical);
 
     if let Some(profile) = db.profiles.get(&k) {
-        let desired = physical
+        let mut desired: Vec<Monitor> = physical
             .iter()
             .map(|(id, m)| {
                 let mut d = m.clone();
@@ -301,6 +400,7 @@ pub fn plan(db: &mut Db, monitors: &[Monitor], previous: Option<&[String]>) -> P
                 d
             })
             .collect();
+        sanitize(&mut desired);
         return Plan {
             desired,
             new_monitors: vec![],
@@ -369,7 +469,8 @@ pub fn plan(db: &mut Db, monitors: &[Monitor], previous: Option<&[String]>) -> P
         (d.1.x, d.1.y, d.1.disabled, d.2) = (x, y, false, false);
     }
 
-    let desired: Vec<Monitor> = desired.into_iter().map(|(_, m, _)| m).collect();
+    let mut desired: Vec<Monitor> = desired.into_iter().map(|(_, m, _)| m).collect();
+    sanitize(&mut desired);
     db.remember(&desired);
     Plan {
         desired,
@@ -652,6 +753,24 @@ mod tests {
     }
 
     #[test]
+    fn nunca_todo_apagado_ni_espejos_imposibles() {
+        let mut a = laptop(0);
+        let mut b = mon("DP-1", "Ext", 2560, 1440, 144.0, 0, FAST);
+        (a.disabled, b.disabled) = (true, true);
+        let mut v = vec![a.clone(), b.clone()];
+        sanitize(&mut v);
+        assert!(!v[1].disabled && v[0].disabled);
+        // Espejo en cadena / de una desactivada / de sí mismo.
+        let (mut a, mut b) = (laptop(0), b);
+        (b.disabled, a.mirror) = (false, Some("DP-1".into()));
+        b.mirror = Some("eDP-1".into());
+        let mut v = vec![a, b];
+        sanitize(&mut v);
+        assert!(v.iter().all(|m| m.mirror.is_none()));
+        assert_ne!((v[0].x, v[0].y), (v[1].x, v[1].y));
+    }
+
+    #[test]
     fn ignora_salidas_virtuales() {
         let h = mon("HEADLESS-1", "", 1920, 1080, 60.0, 0, &[]);
         assert!(physical(&[laptop(0), h]).len() == 1);
@@ -699,8 +818,13 @@ fn marker_of(age: Option<Duration>) -> Marker {
 
 fn marker_age(p: &std::path::Path) -> Option<Duration> {
     let m = std::fs::metadata(p).ok()?;
-    // Un reloj en el futuro cuenta como recién escrita.
-    Some(m.modified().ok()?.elapsed().unwrap_or_default())
+    // Un reloj ligeramente en el futuro cuenta como recién escrita; muy en el futuro
+    // (reloj retrasado), como caducada: si no, bloquearía al daemon indefinidamente.
+    Some(match m.modified().ok()?.elapsed() {
+        Ok(a) => a,
+        Err(e) if e.duration() > PENDING_TTL => PENDING_TTL,
+        Err(_) => Duration::ZERO,
+    })
 }
 
 /// ¿Se ha abandonado una prueba? (se vio fresca y ahora está caducada, no quitada)
@@ -852,11 +976,13 @@ impl AutoConfig {
         let transient = phys
             .iter()
             .any(|(_, m)| !m.disabled && (m.width == 0 || m.height == 0));
-        if skip_internal || self.lid_closed == Some(true) || !settled || transient {
+        // Todo apagado (o sin nada activo) nunca es un estado que merezca recordarse.
+        let none_active = phys.iter().all(|(_, m)| m.disabled);
+        if skip_internal || self.lid_closed == Some(true) || !settled || transient || none_active {
             self.diverged = None;
             return;
         }
-        let Some(mut db) = Db::load() else { return };
+        let Ok(Some(mut db)) = Db::load() else { return };
         let mut probe = Db {
             monitors: db.monitors.clone(),
             ..Db::default()
@@ -957,7 +1083,15 @@ impl AutoConfig {
         }
         let previous = self.last.replace(ids.clone());
 
-        let Some(mut db) = Db::load() else {
+        let loaded = match Db::load() {
+            Ok(l) => l,
+            Err(e) => {
+                // No se toca el fichero: se reintenta en el siguiente ciclo.
+                self.last = previous;
+                return Err(e);
+            }
+        };
+        let Some(mut db) = loaded else {
             clamshell::log("primera ejecución: importando la configuración actual de monitores");
             Db::seed(&monitors).save()?;
             return Ok(false);
@@ -1021,7 +1155,14 @@ impl AutoConfig {
                 "Hyprland no aceptó la configuración de {}; se recuerda el estado real",
                 names.join(", ")
             ));
-            db.remember(&monitors);
+            // (solo si el estado real es presentable: no se aprende un apagado transitorio)
+            let real = physical(&monitors);
+            if real
+                .iter()
+                .any(|(_, m)| !m.disabled && m.width > 0 && m.height > 0)
+            {
+                db.remember(&monitors);
+            }
             gave_up = true;
         } else if !to_apply.is_empty() && would_be_active {
             clamshell::log(&format!(

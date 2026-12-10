@@ -102,6 +102,8 @@ impl Settings {
     pub fn save(&self) -> Result<(), String> {
         let p = path();
         std::fs::create_dir_all(p.parent().unwrap()).map_err(|e| e.to_string())?;
+        // Si es un enlace (dotfiles), se escribe el destino: `rename` sustituiría el enlace.
+        let p = std::fs::canonicalize(&p).unwrap_or(p);
         let json = serde_json::to_string_pretty(self).map_err(|e| e.to_string())?;
         // Nombre temporal propio: la app y el daemon pueden guardar a la vez.
         let tmp = p.with_extension(format!("json.{}.new", std::process::id()));

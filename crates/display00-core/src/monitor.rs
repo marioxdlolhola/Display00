@@ -4,6 +4,7 @@ use serde::{Deserialize, Serialize};
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Monitor {
+    #[serde(default)]
     pub id: i64,
     pub name: String,
     #[serde(default, deserialize_with = "lenient_string")]
@@ -17,8 +18,11 @@ pub struct Monitor {
     pub width: u32,
     pub height: u32,
     pub refresh_rate: f64,
+    #[serde(default)]
     pub x: i32,
+    #[serde(default)]
     pub y: i32,
+    #[serde(default = "one")]
     pub scale: f64,
     #[serde(default)]
     pub transform: u8,
@@ -38,10 +42,19 @@ pub struct Monitor {
     /// origen por id en `mirrorOf`; `ipc` lo traduce a nombre.
     #[serde(default)]
     pub mirror: Option<String>,
+    /// Otro monitor conectado tiene exactamente la misma descripción (modelos idénticos
+    /// sin nº de serie): `desc:` los casaría a los dos, así que se usa el conector.
+    /// Lo rellena `ipc` al leer la lista.
+    #[serde(skip)]
+    pub dup_desc: bool,
 }
 
 fn yes() -> bool {
     true
+}
+
+fn one() -> f64 {
+    1.0
 }
 
 /// Cadena que acepta `null` y números (p. ej. `mirrorOf` como id numérico).
@@ -83,8 +96,14 @@ impl Monitor {
     /// Identificador estable para reglas de monitor (como nwg-displays): `desc:<descripción>`.
     pub fn output_id(&self) -> String {
         // Las reglas clásicas separan por comas (y `--batch` por `;`): una descripción con
-        // ellas no se puede expresar, así que se usa el nombre del conector.
-        if self.description.is_empty() || self.description.contains([',', ';']) {
+        // ellas no se puede expresar, así que se usa el nombre del conector (igual si dos
+        // monitores comparten descripción: una regla `desc:` se aplicaría a ambos).
+        if self.description.is_empty()
+            || self.dup_desc
+            || self.description.contains([',', ';'])
+            || self.description.contains(char::is_control)
+            || self.description.trim() != self.description
+        {
             self.name.clone()
         } else {
             format!("desc:{}", self.description)

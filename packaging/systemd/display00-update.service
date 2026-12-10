@@ -2,6 +2,7 @@
 Description=Display00 system updater (deb/rpm installs)
 Wants=network-online.target
 After=network-online.target
+ConditionPathExists=/usr/bin/display00d
 
 [Service]
 Type=oneshot
@@ -11,3 +12,5 @@ Environment=XDG_STATE_HOME=/var/lib XDG_CACHE_HOME=/var/cache
 # Sin red al arrancar (exit 1) no es un fallo del servicio: el temporizador reintenta.
 SuccessExitStatus=1
 Nice=10
+# oneshot no tiene límite por defecto: una descarga atascada no debe bloquear el timer.
+TimeoutStartSec=30min

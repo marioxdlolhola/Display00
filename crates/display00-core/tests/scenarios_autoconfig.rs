@@ -7,6 +7,7 @@ use display00_core::profiles::*;
 
 const EXT_MODES: &[&str] = &[
     "1920x1080@60.00Hz",
+    "1920x1080@119.98Hz",
     "2560x1440@144.00Hz",
     "2560x1440@59.95Hz",
     "1280x720@60.00Hz",

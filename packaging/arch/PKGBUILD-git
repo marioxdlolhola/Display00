@@ -1,6 +1,6 @@
 # Maintainer: marioxdlolhola
 pkgname=display00-git
-pkgver=0.4.7.r0.g0000000
+pkgver=0.4.8.r0.g0000000
 pkgrel=1
 pkgdesc='Display settings manager for Hyprland (GUI + monitor/lid daemon)'
 arch=('x86_64' 'aarch64')
@@ -8,9 +8,11 @@ url='https://github.com/marioxdlolhola/Display00'
 license=('MIT')
 provides=('display00')
 conflicts=('display00')
-depends=('webkit2gtk-4.1' 'gtk3' 'glib2' 'systemd')
+depends=('webkit2gtk-4.1' 'gtk3' 'glib2')
 makedepends=('git' 'rust' 'cargo' 'nodejs' 'pnpm')
 optdepends=('hyprland: the compositor this app manages'
+            'systemd: user service for display00d (without it an XDG autostart entry is used)'
+            'polkit: lets the app install system updates'
             'hyprlock: lock screen used by lid mode')
 source=("git+$url.git")
 install=display00.install

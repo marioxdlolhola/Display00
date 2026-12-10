@@ -62,9 +62,18 @@ pub fn parse_version(s: &str) -> Option<(u32, u32, u32)> {
     it.next().is_none().then_some((a, b, c))
 }
 
+/// ¿Lleva sufijo de preversión (`0.5.0-rc.1`)? Una versión final es posterior a sus
+/// preversiones.
+fn is_prerelease(s: &str) -> bool {
+    s.trim()
+        .split('+')
+        .next()
+        .is_some_and(|core| core.contains('-'))
+}
+
 pub fn is_newer(latest: &str, current: &str) -> bool {
     match (parse_version(latest), parse_version(current)) {
-        (Some(l), Some(c)) => l > c,
+        (Some(l), Some(c)) => l > c || (l == c && is_prerelease(current) && !is_prerelease(latest)),
         _ => false,
     }
 }
@@ -114,7 +123,10 @@ fn instructions_for(kind: InstallKind) -> Option<String> {
             Some("Actualiza con tu gestor de AUR (yay -Syu) o recompila con makepkg".into())
         }
         InstallKind::Nix => Some("nix flake update / nixos-rebuild".into()),
-        InstallKind::Dev => Some("git pull y recompila".into()),
+        InstallKind::Dev => Some(
+            "Actualiza con el gestor de paquetes de tu distro, o con git pull y recompilando"
+                .into(),
+        ),
         _ => None,
     }
 }
@@ -124,6 +136,39 @@ fn is_automatic(kind: InstallKind) -> bool {
         kind,
         InstallKind::Deb | InstallKind::Rpm | InstallKind::AppImage | InstallKind::Local
     ) && std::env::consts::ARCH == "x86_64"
+        // Los binarios publicados enlazan con glibc: no funcionarían en musl (Alpine, Void-musl).
+        && !cfg!(target_env = "musl")
+}
+
+/// glibc mínima de los binarios publicados (se compilan en Ubuntu 22.04).
+const MIN_GLIBC: (u32, u32) = (2, 35);
+
+/// Versión de glibc de `getconf GNU_LIBC_VERSION` (`glibc 2.39`).
+fn parse_glibc(text: &str) -> Option<(u32, u32)> {
+    let v = text.trim().strip_prefix("glibc")?.trim();
+    let mut it = v.split('.');
+    Some((it.next()?.parse().ok()?, it.next()?.parse().ok()?))
+}
+
+/// Falla si el sistema tiene una glibc demasiado antigua para los binarios publicados:
+/// instalarlos dejaría la app sin arrancar. Si no se puede averiguar, se continúa.
+fn check_glibc() -> Result<(), String> {
+    let out = Command::new("getconf")
+        .arg("GNU_LIBC_VERSION")
+        .stdin(Stdio::null())
+        .output()
+        .ok();
+    let found = out
+        .and_then(|o| parse_glibc(&String::from_utf8_lossy(&o.stdout)))
+        .filter(|&g| g < MIN_GLIBC);
+    match found {
+        Some((a, b)) => Err(format!(
+            "glibc {a}.{b} es demasiado antigua (se necesita {}.{} o superior): \
+             no se instala la actualización",
+            MIN_GLIBC.0, MIN_GLIBC.1
+        )),
+        None => Ok(()),
+    }
 }
 
 fn build_status(
@@ -285,7 +330,14 @@ fn is_root() -> bool {
 struct State {
     last_check: Option<u64>,
     latest: Option<String>,
+    /// Último intento fallido y su motivo: evita machacar la API de GitHub (límite de
+    /// consultas) o la red caída reintentando en cada llamada.
+    last_error_at: Option<u64>,
+    last_error: Option<String>,
 }
+
+/// Espera tras un intento fallido antes de volver a consultar.
+const RETRY_AFTER_ERROR: u64 = 900;
 
 fn state_path() -> PathBuf {
     std::env::var_os("XDG_STATE_HOME")
@@ -348,6 +400,18 @@ pub fn check() -> Result<UpdateStatus, String> {
     {
         return Ok(c);
     }
+    let t = now();
+    if let (Some(at), Some(err)) = (s.last_error_at, s.last_error.clone())
+        && at <= t
+        && t - at < RETRY_AFTER_ERROR
+    {
+        return Ok(build_status(
+            detect_install_kind(),
+            s.latest,
+            s.last_check,
+            Some(err),
+        ));
+    }
     check_now()
 }
 
@@ -362,6 +426,7 @@ pub fn check_now() -> Result<UpdateStatus, String> {
             save_state(&State {
                 last_check: Some(t),
                 latest: s.latest.clone(),
+                ..State::default()
             });
             Ok(build_status(kind, s.latest, Some(t), None))
         }
@@ -371,10 +436,17 @@ pub fn check_now() -> Result<UpdateStatus, String> {
             save_state(&State {
                 last_check: Some(t),
                 latest: Some(v.clone()),
+                ..State::default()
             });
             Ok(build_status(kind, Some(v), Some(t), None))
         }
         Err(e) => {
+            let s = load_state();
+            save_state(&State {
+                last_error_at: Some(now()),
+                last_error: Some(e.clone()),
+                ..s
+            });
             let s = load_state();
             Ok(build_status(kind, s.latest, s.last_check, Some(e)))
         }
@@ -423,14 +495,33 @@ fn run_ok(mut c: Command) -> bool {
         .is_ok_and(|s| s.success())
 }
 
+/// Texto de error para un código HTTP de GitHub.
+fn http_error(code: u32, url: &str) -> String {
+    match code {
+        403 | 429 => "GitHub limita las consultas desde esta red (límite de la API); \
+                      se reintentará más tarde"
+            .into(),
+        404 => format!("no existe {url} (¿aún no hay versiones publicadas?)"),
+        c => format!("GitHub respondió HTTP {c} para {url}"),
+    }
+}
+
+const NET_HINT: &str = "¿sin red, proxy sin configurar (https_proxy), reloj desajustado \
+                        o sin curl/wget?";
+
 fn http_get(url: &str) -> Result<Vec<u8>, String> {
+    // `-q` (primero): ignora ~/.curlrc. Se pide el código HTTP para distinguir el límite de
+    // consultas de GitHub de una caída de red.
     let curl = Command::new("curl")
         .args([
-            "-fsSL",
+            "-q",
+            "-sSL",
             "--proto",
             "=https",
             "--proto-redir",
             "=https",
+            "--connect-timeout",
+            "10",
             "--max-time",
             "30",
             "--max-filesize",
@@ -439,15 +530,27 @@ fn http_get(url: &str) -> Result<Vec<u8>, String> {
             "Display00-updater",
             "-H",
             "Cache-Control: no-cache",
+            "-w",
+            "\n%{http_code}",
             url,
         ])
         .stdin(Stdio::null())
         .stderr(Stdio::null())
         .output();
-    if let Ok(o) = curl
-        && o.status.success()
+    if let Ok(mut o) = curl
+        && let Some(nl) = o.stdout.iter().rposition(|&b| b == b'\n')
     {
-        return Ok(o.stdout);
+        let code: u32 = String::from_utf8_lossy(&o.stdout[nl + 1..])
+            .trim()
+            .parse()
+            .unwrap_or(0);
+        if o.status.success() && (200..300).contains(&code) {
+            o.stdout.truncate(nl);
+            return Ok(o.stdout);
+        }
+        if code >= 400 {
+            return Err(http_error(code, url));
+        }
     }
     let wget = Command::new("wget")
         .args([
@@ -465,22 +568,30 @@ fn http_get(url: &str) -> Result<Vec<u8>, String> {
         .output();
     match wget {
         Ok(o) if o.status.success() => Ok(o.stdout),
-        _ => Err(format!(
-            "no se pudo descargar {url} (¿sin red o sin curl/wget?)"
-        )),
+        _ => Err(format!("no se pudo descargar {url} ({NET_HINT})")),
     }
 }
 
 fn download(url: &str, dest: &Path) -> Result<(), String> {
     let mut c = Command::new("curl");
     c.args([
+        "-q",
         "-fsSL",
         "--proto",
         "=https",
         "--proto-redir",
         "=https",
+        "--connect-timeout",
+        "15",
+        "--retry",
+        "2",
+        // Conexiones lentas pero vivas pueden tardar; solo se aborta si se atasca.
+        "--speed-limit",
+        "1024",
+        "--speed-time",
+        "60",
         "--max-time",
-        "900",
+        "3600",
         "-A",
         "Display00-updater",
         "-o",
@@ -505,7 +616,7 @@ fn download(url: &str, dest: &Path) -> Result<(), String> {
     if run_ok(w) {
         Ok(())
     } else {
-        Err(format!("no se pudo descargar {url}"))
+        Err(format!("no se pudo descargar {url} ({NET_HINT})"))
     }
 }
 
@@ -513,8 +624,9 @@ fn latest_release() -> Result<Release, String> {
     let body = http_get(&format!(
         "https://api.github.com/repos/{REPO}/releases/latest"
     ))?;
-    let rel: Release =
-        serde_json::from_slice(&body).map_err(|e| format!("respuesta de GitHub no válida: {e}"))?;
+    let rel: Release = serde_json::from_slice(&body).map_err(|e| {
+        format!("respuesta de GitHub no válida ({e}); ¿portal cautivo o proxy que devuelve HTML?")
+    })?;
     parse_version(&rel.tag_name).ok_or("etiqueta de versión no válida")?;
     Ok(rel)
 }
@@ -588,8 +700,10 @@ fn as_root(prog: &str, args: &[&str], prompt: bool) -> Option<Command> {
         if !prompt {
             return None;
         }
+        // pkexec limpia el entorno: `env` fija el modo no interactivo de apt/debconf.
         let mut c = Command::new("pkexec");
-        c.arg(prog).args(args);
+        c.args(["env", "DEBIAN_FRONTEND=noninteractive", prog])
+            .args(args);
         c
     })
 }
@@ -597,7 +711,17 @@ fn as_root(prog: &str, args: &[&str], prompt: bool) -> Option<Command> {
 fn run_as_root(prog: &str, args: &[&str], prompt: bool) -> Result<(), String> {
     let c = as_root(prog, args, prompt)
         .ok_or("se necesitan permisos de administrador (actualiza desde la aplicación)")?;
-    run(c, prog)
+    if !is_root() && service::which("pkexec").is_none() {
+        return Err("falta pkexec (polkit): instala polkit o actualiza a mano con sudo".into());
+    }
+    run(c, prog).map_err(|e| {
+        if is_root() {
+            e
+        } else {
+            // pkexec sin agente de polkit (sesión sin autenticador) devuelve 126/127.
+            format!("{e} (¿hay un agente de polkit en ejecución? Si no, actualiza a mano con sudo)")
+        }
+    })
 }
 
 fn install_package(kind: InstallKind, file: &Path, prompt: bool) -> Result<(), String> {
@@ -660,7 +784,10 @@ fn install_local(tarball: &Path, dir: &Path, prompt: bool) -> Result<(), String>
     let _ = std::fs::remove_dir_all(&out);
     std::fs::create_dir_all(&out).map_err(|e| e.to_string())?;
     let mut tar = Command::new("tar");
-    tar.arg("-xzf").arg(tarball).arg("-C").arg(&out);
+    tar.args(["--no-same-owner", "-xzf"])
+        .arg(tarball)
+        .arg("-C")
+        .arg(&out);
     run(tar, "tar")?;
     let script = [out.join("install.sh")]
         .into_iter()
@@ -714,10 +841,21 @@ impl InstallLock {
                     return Ok(Self(path));
                 }
                 Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
-                    let alive = std::fs::read_to_string(&path)
+                    // Vivo = el pid existe, es de Display00 (no un pid reutilizado por otro
+                    // programa) y el bloqueo no es de hace horas.
+                    let old = std::fs::metadata(&path)
+                        .and_then(|m| m.modified())
                         .ok()
-                        .and_then(|t| t.trim().parse::<u32>().ok())
-                        .is_some_and(|pid| Path::new(&format!("/proc/{pid}")).exists());
+                        .and_then(|t| t.elapsed().ok())
+                        .is_some_and(|d| d.as_secs() > 3 * 3600);
+                    let alive = !old
+                        && std::fs::read_to_string(&path)
+                            .ok()
+                            .and_then(|t| t.trim().parse::<u32>().ok())
+                            .is_some_and(|pid| {
+                                std::fs::read_to_string(format!("/proc/{pid}/comm"))
+                                    .is_ok_and(|c| c.trim_start().starts_with("display00"))
+                            });
                     if alive {
                         return Err("ya hay otra actualización en curso".into());
                     }
@@ -746,6 +884,7 @@ pub fn install(status: &UpdateStatus, prompt: bool) -> Result<(), String> {
     if !is_automatic(kind) {
         return Err("Este sistema no admite actualización automática".into());
     }
+    check_glibc()?;
     let rel = latest_release()?;
     let version = rel.version();
     if version.is_empty() {
@@ -804,6 +943,28 @@ mod tests {
         assert!(is_newer("v0.10.0", "0.9.9"));
         assert!(!is_newer("0.3.0", "0.3.0"));
         assert!(!is_newer("basura", "0.3.0"));
+    }
+
+    #[test]
+    fn preversiones() {
+        assert!(is_newer("0.5.0", "0.5.0-rc.1"));
+        assert!(!is_newer("0.5.0-rc.2", "0.5.0"));
+        assert!(!is_newer("0.5.0-rc.2", "0.5.0-rc.1"));
+        assert!(is_newer("0.5.1", "0.5.0-rc.1"));
+    }
+
+    #[test]
+    fn glibc() {
+        assert_eq!(parse_glibc("glibc 2.39\n"), Some((2, 39)));
+        assert_eq!(parse_glibc("musl"), None);
+        assert!(parse_glibc("glibc 2.31").is_some_and(|g| g < MIN_GLIBC));
+    }
+
+    #[test]
+    fn errores_http() {
+        assert!(http_error(403, "u").contains("límite"));
+        assert!(http_error(404, "u").contains("publicadas"));
+        assert!(http_error(500, "u").contains("500"));
     }
 
     #[test]

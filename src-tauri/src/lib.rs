@@ -127,7 +127,7 @@ struct KnownMonitor {
 /// Monitores recordados (los conectados primero).
 #[tauri::command]
 async fn known_monitors() -> Result<Vec<KnownMonitor>, String> {
-    let db = profiles::Db::load().unwrap_or_default();
+    let db = profiles::Db::load().ok().flatten().unwrap_or_default();
     let connected: Vec<String> = hyprland()
         .and_then(|h| h.monitors())
         .map(|ms| {
@@ -155,7 +155,7 @@ async fn known_monitors() -> Result<Vec<KnownMonitor>, String> {
 /// Olvida un monitor: la próxima vez que se conecte se tratará como nuevo.
 #[tauri::command]
 async fn forget_monitor(id: String) -> Result<(), String> {
-    let mut db = profiles::Db::load().unwrap_or_default();
+    let mut db = profiles::Db::load()?.unwrap_or_default();
     db.forget(&id);
     db.save()
 }
@@ -191,7 +191,7 @@ async fn system_info() -> SystemInfo {
         };
     SystemInfo {
         hyprland_running: hypr.is_some(),
-        first_run: !Settings::exists() && profiles::Db::load().is_none(),
+        first_run: !Settings::exists() && matches!(profiles::Db::load(), Ok(None)),
         flavor: hypr.as_ref().map_or(include.flavor, Hyprland::flavor),
         hyprland_version: hypr
             .and_then(|h| h.version())
@@ -226,6 +226,22 @@ struct TakeoverReport {
     monitors_file: String,
 }
 
+/// Recarga Hyprland para que lea la configuración ya escrita. El fichero de monitores Lua
+/// lleva una guarda que mantiene apagada la pantalla interna al recargar con la tapa
+/// cerrada, así que en modo Lua se recarga siempre. En modo clásico no hay guarda: con
+/// `skip_if_lid_closed` y la tapa cerrada se omite (el daemon aplica la disposición y los
+/// cambios se leen en la próxima recarga).
+fn reload_config(hypr: &Hyprland, skip_if_lid_closed: bool) -> Result<(), String> {
+    if skip_if_lid_closed
+        && hypr.flavor() == Flavor::Classic
+        && lid::state() == Some(lid::Lid::Closed)
+    {
+        return Ok(());
+    }
+    hypr.reload()
+        .map_err(|e| format!("No se pudo recargar Hyprland: {e}"))
+}
+
 /// Toma el control de los monitores: guarda lo actual, añade el include, desactiva la
 /// configuración previa (comentada, con copia) y activa la autoconfiguración.
 #[tauri::command]
@@ -235,7 +251,10 @@ async fn takeover() -> Result<TakeoverReport, String> {
     // Se valida todo antes de escribir nada: si el desactivado no es posible, no se toca nada.
     let conflicts = takeover::scan()?;
     takeover::validate_disable(&conflicts)?;
-    let mut db = profiles::Db::load().unwrap_or_else(|| profiles::Db::seed(&monitors));
+    let mut db = match profiles::Db::load()? {
+        Some(db) => db,
+        None => profiles::Db::seed(&monitors),
+    };
     db.remember(&monitors);
     db.save()?;
     let monitors_file = config::save(&monitors)?;
@@ -260,8 +279,10 @@ async fn takeover() -> Result<TakeoverReport, String> {
         .map(|c| c.file.display().to_string())
         .collect();
     files.dedup();
-    hypr.reload()
-        .map_err(|e| format!("No se pudo recargar Hyprland: {e}"))?;
+    // Los ficheros ya están escritos: un fallo de recarga no es fatal (el daemon aplica).
+    if let Err(e) = reload_config(&hypr, true) {
+        eprintln!("Display00: {e}");
+    }
     let mut settings = Settings::load();
     settings.auto_configure = true;
     store_settings(&settings)?;
@@ -284,9 +305,11 @@ async fn restore_previous_config() -> Result<usize, String> {
     let mut settings = Settings::load();
     settings.auto_configure = false;
     store_settings(&settings)?;
+    // Siempre se recarga: el usuario pide volver a su configuración y debe aplicarse (si
+    // procede, el daemon vuelve a apagar la pantalla interna con la tapa cerrada).
     if let Ok(h) = hyprland() {
-        h.reload()
-            .map_err(|e| format!("No se pudo recargar Hyprland: {e}"))?;
+        reload_config(&h, false)
+            .map_err(|e| format!("Configuración restaurada, pero no se aplicó: {e}"))?;
     }
     Ok(n)
 }
@@ -295,7 +318,10 @@ async fn restore_previous_config() -> Result<usize, String> {
 #[tauri::command]
 async fn auto_plan() -> Result<Vec<Monitor>, String> {
     let monitors = physical_monitors()?;
-    let mut db = profiles::Db::load().unwrap_or_else(|| profiles::Db::seed(&monitors));
+    let mut db = match profiles::Db::load()? {
+        Some(db) => db,
+        None => profiles::Db::seed(&monitors),
+    };
     Ok(profiles::plan(&mut db, &monitors, None).desired)
 }
 
@@ -344,14 +370,64 @@ fn lock(state: &PendingState) -> std::sync::MutexGuard<'_, Pending> {
 }
 
 /// Deshace el cambio pendiente (si lo hay) con el bloqueo ya tomado. La marca de pendiente
-/// se limpia DESPUÉS de revertir, para que el daemon no aprenda el estado intermedio.
+/// se limpia DESPUÉS de revertir, para que el daemon no aprenda el estado intermedio. Si la
+/// reversión falla (tras un reintento) la marca se deja: al caducar, el daemon restaura lo
+/// recordado en vez de dar por bueno un estado sin confirmar.
 fn revert_locked(p: &mut Pending) -> Option<Result<(), String>> {
     p.id += 1;
     p.applied = None;
     let prev = p.previous.take()?;
-    let r = hyprland().and_then(|h| config::apply(&h, &prev));
-    profiles::mark_pending(false);
+    let try_once = || hyprland().and_then(|h| config::apply(&h, &prev));
+    let r = try_once().or_else(|_| {
+        std::thread::sleep(std::time::Duration::from_millis(500));
+        try_once()
+    });
+    if r.is_ok() {
+        profiles::mark_pending(false);
+    }
     Some(r)
+}
+
+/// Comprueba que la disposición es segura de aplicar: al menos una pantalla activa y
+/// ningún duplicado inválido (a sí misma, a una desactivada o desconocida, o en cadena o
+/// círculo). Es la última barrera: la interfaz ya lo evita, pero esto nunca debe dejar
+/// Hyprland sin imagen.
+fn validate_layout(monitors: &[Monitor]) -> Result<(), String> {
+    if monitors.is_empty() {
+        return Err("No hay pantallas que aplicar".into());
+    }
+    if monitors.iter().all(|m| m.disabled) {
+        return Err("No se pueden desactivar todas las pantallas".into());
+    }
+    for m in monitors.iter().filter(|m| !m.disabled) {
+        if m.width == 0 || m.height == 0 || !m.scale.is_finite() || m.scale <= 0.0 {
+            return Err(format!("Modo o escala no válidos en {}", m.name));
+        }
+        let Some(src) = &m.mirror else { continue };
+        let source = monitors.iter().find(|o| &o.name == src);
+        match source {
+            _ if *src == m.name => {
+                return Err(format!("{} no puede duplicarse a sí misma", m.name));
+            }
+            None => {
+                return Err(format!(
+                    "{} duplica una pantalla desconocida ({src})",
+                    m.name
+                ));
+            }
+            Some(o) if o.disabled => {
+                return Err(format!("{} duplica {src}, que está desactivada", m.name));
+            }
+            Some(o) if o.mirror.is_some() => {
+                return Err(format!(
+                    "{} duplica {src}, que a su vez duplica otra pantalla",
+                    m.name
+                ));
+            }
+            Some(_) => {}
+        }
+    }
+    Ok(())
 }
 
 #[derive(Serialize)]
@@ -366,6 +442,7 @@ async fn apply_monitors(
     state: State<'_, PendingState>,
     monitors: Vec<Monitor>,
 ) -> Result<ApplyStarted, String> {
+    validate_layout(&monitors)?;
     let hypr = hyprland()?;
     // Sin salidas virtuales (no son reales y no hay que reescribirlas al revertir).
     let live = physical_monitors_of(&hypr)?;
@@ -422,11 +499,13 @@ async fn confirm_apply(state: State<'_, PendingState>) -> Result<String, String>
         None => Err("No hay cambios pendientes de confirmar".to_string()),
         Some(monitors) => {
             // Recordar esta configuración para este conjunto de monitores.
-            let mut db = profiles::Db::load().unwrap_or_default();
-            db.remember(&monitors);
-            db.save()
-                .and_then(|_| config::save(&monitors))
-                .map(|p| p.display().to_string())
+            let db = profiles::Db::load().map(Option::unwrap_or_default);
+            db.and_then(|mut db| {
+                db.remember(&monitors);
+                db.save()
+            })
+            .and_then(|_| config::save(&monitors))
+            .map(|p| p.display().to_string())
         }
     };
     profiles::mark_pending(false);
@@ -436,9 +515,13 @@ async fn confirm_apply(state: State<'_, PendingState>) -> Result<String, String>
 /// Deshace el cambio pendiente ahora mismo.
 #[tauri::command]
 async fn revert_apply(state: State<'_, PendingState>) -> Result<(), String> {
-    let r = revert_locked(&mut lock(&state));
-    profiles::mark_pending(false);
-    r.unwrap_or(Ok(()))
+    match revert_locked(&mut lock(&state)) {
+        Some(r) => r,
+        None => {
+            profiles::mark_pending(false); // nada pendiente: limpiar una marca huérfana
+            Ok(())
+        }
+    }
 }
 
 /// Estado de las actualizaciones según lo último consultado (solo consulta la red si

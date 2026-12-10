@@ -39,7 +39,7 @@ flake.nix                 Paquete Nix, módulos NixOS y Home Manager
 | `~/.config/display00/settings.json` | `lidMode`, `autoConfigure`, `lockOnLidClose`, `lockCommand` (el daemon lo relee al cambiar mtime/tamaño) |
 | `~/.config/display00/monitors.json` | configuración por monitor (EDID) y perfiles por combinación |
 | `~/.local/state/display00/clamshell.json` | estado del modo tapa (pantalla interna guardada, qué desactivamos nosotros, espejos pendientes) |
-| `$XDG_RUNTIME_DIR/display00d.pid` | pid del daemon en modo sin systemd |
+| `$XDG_RUNTIME_DIR/display00d.pid` (o `/tmp/display00d-<uid>.pid`) | pid del daemon en modo sin systemd |
 
 Todas las escrituras se hacen con fichero temporal + `rename`. Se respetan `XDG_CONFIG_HOME` y `XDG_STATE_HOME`.
 

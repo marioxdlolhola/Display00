@@ -90,11 +90,13 @@ function Switch({
   label,
   hint,
   checked,
+  disabled,
   onChange,
 }: {
   label: string;
   hint?: string;
   checked: boolean;
+  disabled?: boolean;
   onChange: (v: boolean) => void;
 }) {
   return (
@@ -103,7 +105,7 @@ function Switch({
         <strong>{label}</strong>
         {hint && <small>{hint}</small>}
       </span>
-      <input type="checkbox" checked={checked} onChange={(e) => onChange(e.target.checked)} />
+      <input type="checkbox" checked={checked} disabled={disabled} onChange={(e) => onChange(e.target.checked)} />
       <span className="toggle-track" />
     </label>
   );
@@ -171,6 +173,8 @@ function DisplayMode({ m, orig, monitors, onChange }: { m: Monitor; orig?: Monit
 }
 
 export function MonitorPanel({ monitor: m, original: o, monitors, onChange }: Props) {
+  // Desactivar la última pantalla activa dejaría el sistema sin imagen.
+  const lastActive = !m.disabled && !monitors.some((x) => x.id !== m.id && !x.disabled);
   const modes = parseModes(m.availableModes);
   if (!modes.some((md) => md.width === m.width && md.height === m.height)) {
     modes.unshift({ width: m.width, height: m.height, refreshRate: m.refreshRate });
@@ -225,7 +229,9 @@ export function MonitorPanel({ monitor: m, original: o, monitors, onChange }: Pr
 
       <Switch
         label="Usar esta pantalla"
+        hint={lastActive ? "Es la única pantalla activa: no se puede desactivar." : undefined}
         checked={!m.disabled}
+        disabled={lastActive}
         onChange={(v) => onChange({ disabled: !v })}
       />
 

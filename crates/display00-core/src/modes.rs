@@ -43,7 +43,7 @@ pub fn is_tv_mode(w: u32, h: u32, hz: f64) -> bool {
     TV_RESOLUTIONS.contains(&(w, h)) && is_tv_rate(hz)
 }
 
-fn parse_mode(s: &str) -> Option<(u32, u32, f64)> {
+pub(crate) fn parse_mode(s: &str) -> Option<(u32, u32, f64)> {
     let (res, hz) = s.trim_end_matches("Hz").split_once('@')?;
     let (w, h) = res.split_once('x')?;
     Some((w.parse().ok()?, h.parse().ok()?, hz.parse().ok()?))
@@ -92,7 +92,8 @@ pub fn parse_modeline(s: &str) -> Option<(u32, u32, f64)> {
 
 /// Modo que se escribe en la regla de Hyprland para este monitor.
 pub fn output_mode(m: &Monitor) -> String {
-    if m.width == 0 || m.height == 0 {
+    // Sin modo (monitor desactivado o recién conectado): que Hyprland elija.
+    if m.width == 0 || m.height == 0 || m.refresh_rate <= 0.0 || m.refresh_rate.is_nan() {
         return "preferred".into();
     }
     let (w, h, mut hz) = (m.width, m.height, m.refresh_rate);

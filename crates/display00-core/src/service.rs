@@ -45,13 +45,17 @@ fn autostart_path() -> PathBuf {
     config_home().join("autostart/display00d.desktop")
 }
 
-/// Fichero con el pid del daemon (`$XDG_RUNTIME_DIR/display00d.pid`).
+/// Fichero con el pid del daemon (`$XDG_RUNTIME_DIR/display00d.pid`). Sin `XDG_RUNTIME_DIR`
+/// (SSH, contenedores) se usa `/tmp` con el uid en el nombre: varios usuarios no se pisan.
 pub fn pid_file() -> PathBuf {
-    std::env::var_os("XDG_RUNTIME_DIR")
-        .filter(|v| !v.is_empty())
-        .map(PathBuf::from)
-        .unwrap_or_else(std::env::temp_dir)
-        .join("display00d.pid")
+    match std::env::var_os("XDG_RUNTIME_DIR").filter(|v| !v.is_empty()) {
+        Some(d) => PathBuf::from(d).join("display00d.pid"),
+        None => {
+            // SAFETY: `getuid` no tiene precondiciones ni puede fallar.
+            let uid = unsafe { libc::getuid() };
+            std::env::temp_dir().join(format!("display00d-{uid}.pid"))
+        }
+    }
 }
 
 /// Busca un ejecutable en `$PATH`.
@@ -98,10 +102,13 @@ fn systemctl(args: &[&str]) -> Result<String, String> {
     if out.status.success() {
         Ok(stdout)
     } else {
-        Err(format!(
-            "{stdout}{}",
-            String::from_utf8_lossy(&out.stderr).trim()
-        ))
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        Err([stdout.as_str(), stderr.trim()]
+            .iter()
+            .filter(|t| !t.is_empty())
+            .copied()
+            .collect::<Vec<_>>()
+            .join(": "))
     }
 }
 
@@ -225,24 +232,47 @@ WantedBy=default.target
     )
 }
 
-/// Ruta para `ExecStart=`: systemd separa por espacios y expande `%`.
+/// Ruta para `ExecStart=`: systemd separa por espacios, expande `%` y `$` e interpreta
+/// `\` y comillas.
 fn exec_arg(exec: &Path) -> String {
-    let e = exec.display().to_string().replace('%', "%%");
-    if e.contains(char::is_whitespace) {
-        format!("\"{e}\"")
+    let e = exec
+        .display()
+        .to_string()
+        .replace('%', "%%")
+        .replace('$', "$$");
+    if e.contains(|c: char| c.is_whitespace() || matches!(c, '"' | '\'' | '\\')) {
+        format!("\"{}\"", e.replace('\\', "\\\\").replace('"', "\\\""))
     } else {
         e
     }
 }
 
+/// Ruta para `Exec=` de un `.desktop`: `%` se duplica y los argumentos con caracteres
+/// reservados van entre comillas (la barra inversa, 4 veces: regla de la especificación).
+fn desktop_exec_arg(exec: &Path) -> String {
+    let e = exec.display().to_string().replace('%', "%%");
+    const RESERVED: &str = " \t\n\"'\\><~|&;$*?#()`";
+    if !e.contains(|c: char| RESERVED.contains(c)) {
+        return e;
+    }
+    let mut out = String::from("\"");
+    for c in e.chars() {
+        match c {
+            '\\' => out.push_str("\\\\\\\\"),
+            '"' | '`' | '$' => {
+                out.push_str("\\\\");
+                out.push(c);
+            }
+            _ => out.push(c),
+        }
+    }
+    out.push('"');
+    out
+}
+
 /// Entrada de autoarranque XDG para el daemon en `exec`.
 pub fn desktop_file(exec: &Path) -> String {
-    let e = exec.display().to_string();
-    let e = if e.contains(' ') {
-        format!("\"{e}\"")
-    } else {
-        e
-    };
+    let e = desktop_exec_arg(exec);
     format!(
         "[Desktop Entry]
 Type=Application
@@ -252,6 +282,7 @@ Exec={e}
 Terminal=false
 NoDisplay=true
 X-GNOME-Autostart-enabled=true
+Hidden=false
 "
     )
 }
@@ -264,9 +295,13 @@ fn is_stable_path(p: &Path) -> bool {
 
 fn stable_in(p: &Path, home: &Path) -> bool {
     use std::path::Component;
-    if p.components()
-        .any(|c| matches!(c, Component::Normal(n) if n == "target"))
-        || p.starts_with("/tmp")
+    // `target/` (compilaciones), `/tmp` y montajes de AppImage (`.mount_*`, también si
+    // `$TMPDIR` o `/run/user/<uid>` los alojan).
+    if p.components().any(|c| {
+        matches!(c, Component::Normal(n)
+            if n == "target" || n.to_string_lossy().starts_with(".mount_"))
+    }) || p.starts_with("/tmp")
+        || p.starts_with("/run/user")
     {
         return false;
     }
@@ -372,8 +407,10 @@ fn enable_systemd(source: &Path) -> Result<(), String> {
     if !bin_changed && !unit_changed && is_enabled() && is_active() {
         return Ok(());
     }
-    write_if_changed(&unit, &unit_text)?;
-    systemctl(&["daemon-reload"])?;
+    // `daemon-reload` solo si la unidad cambió (recarga todo el gestor de usuario).
+    if write_if_changed(&unit, &unit_text)? {
+        systemctl(&["daemon-reload"])?;
+    }
     systemctl(&["enable", UNIT])?;
     systemctl(&["restart", UNIT])?;
     Ok(())
@@ -404,11 +441,19 @@ fn spawn_detached(bin: &Path) -> Result<(), String> {
     Ok(())
 }
 
+/// SIGTERM al daemon (sin depender de un binario `kill` externo).
+fn terminate(pid: u32) {
+    if let Ok(pid) = libc::pid_t::try_from(pid) {
+        // SAFETY: `kill` solo envía una señal; el pid se comprobó contra `/proc/<pid>/comm`.
+        unsafe { libc::kill(pid, libc::SIGTERM) };
+    }
+}
+
 fn enable_autostart(source: &Path) -> Result<(), String> {
     let (bin, changed) = install_binary(source)?;
     write_if_changed(&autostart_path(), &desktop_file(&bin))?;
     if changed && let Some(pid) = running_pid() {
-        let _ = Command::new("kill").arg(pid.to_string()).status();
+        terminate(pid);
         let _ = std::fs::remove_file(pid_file());
     }
     if running_pid().is_none() {
@@ -448,7 +493,7 @@ pub fn disable() -> Result<(), String> {
         Mode::Autostart => {
             let _ = std::fs::remove_file(autostart_path());
             if let Some(pid) = running_pid() {
-                let _ = Command::new("kill").arg(pid.to_string()).status();
+                terminate(pid);
             }
             let _ = std::fs::remove_file(pid_file());
         }
@@ -509,9 +554,15 @@ mod tests {
     #[test]
     fn install_sh_genera_la_misma_unidad() {
         let sh = include_str!("../../../scripts/install.sh");
-        // El script solo sustituye ExecStart (comillas si hay espacios, % escapado).
-        assert!(sh.contains(r#"[[ $exe == *[[:space:]]* ]] && exe="\"$exe\"""#));
-        assert!(sh.contains(r#"exe="${PREFIX//%/%%}/bin/display00d""#));
+        // El script solo sustituye ExecStart con el mismo escapado que `exec_arg`.
+        for l in [
+            r#"exe="${exe//\%/%%}""#,
+            r#"exe="${exe//\$/\$\$}""#,
+            r#"exe="${exe//\\/\\\\}""#,
+            r#"exe="${exe//\"/\\\"}""#,
+        ] {
+            assert!(sh.contains(l), "{l}");
+        }
     }
 
     #[test]
@@ -521,6 +572,25 @@ mod tests {
             u.contains("ExecStart=\"/home/a b/100%%/display00d\"\n"),
             "{u}"
         );
+    }
+
+    #[test]
+    fn unidad_con_dolar_y_comillas() {
+        assert_eq!(exec_arg(Path::new("/a/$HOME/d")), "/a/$$HOME/d");
+        assert_eq!(exec_arg(Path::new("/a/\"b/d")), "\"/a/\\\"b/d\"");
+    }
+
+    #[test]
+    fn desktop_reservados() {
+        assert_eq!(desktop_exec_arg(Path::new("/a/100%/d")), "/a/100%%/d");
+        assert_eq!(desktop_exec_arg(Path::new("/a/$b/d")), "\"/a/\\\\$b/d\"");
+    }
+
+    #[test]
+    fn pid_sin_runtime_dir_incluye_uid() {
+        let p = pid_file();
+        let n = p.file_name().unwrap().to_string_lossy().into_owned();
+        assert!(n == "display00d.pid" || n.starts_with("display00d-"), "{n}");
     }
 
     #[test]

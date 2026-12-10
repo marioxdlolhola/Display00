@@ -472,5 +472,5 @@ fn db_json_roundtrip() {
 fn serde_roundtrip(db: &Db) -> Db {
     isolate_env();
     db.save().unwrap();
-    Db::load().expect("load tras save")
+    Db::load().expect("load tras save").expect("db existe")
 }

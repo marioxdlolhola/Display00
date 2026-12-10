@@ -178,7 +178,8 @@ pub(crate) fn block_end(
                 Some(q) if c == q => quote = None,
                 Some(_) => {}
                 None if rest[j..].starts_with(cmt) => break,
-                None if c == '"' || c == '\'' => quote = Some(c),
+                // En `.conf` las comillas no tienen significado (`Bob's TV` no abre cadena).
+                None if cmt == "--" && (c == '"' || c == '\'') => quote = Some(c),
                 None if c == open => {
                     depth += 1;
                     opened = true;
@@ -194,6 +195,15 @@ pub(crate) fn block_end(
         }
     }
     start
+}
+
+/// Si la línea abre un comentario largo de Lua, la secuencia que lo cierra (`]]`, `]=]`...).
+fn long_comment_close(t: &str) -> Option<String> {
+    let rest = t.strip_prefix("--[")?;
+    let eq = rest.chars().take_while(|c| *c == '=').count();
+    rest[eq..]
+        .starts_with('[')
+        .then(|| format!("]{}]", "=".repeat(eq)))
 }
 
 struct Walk {
@@ -247,6 +257,16 @@ impl Walk {
             let t = line.trim();
             let mut end = i;
             let mut kind = None;
+            // Comentario largo de Lua (`--[[ ... ]]`, `--[==[ ... ]==]`): su contenido no es código.
+            if lua && let Some(close) = long_comment_close(t) {
+                match (i..lines.len())
+                    .find(|&j| lines[j][if j == i { 4 } else { 0 }..].contains(&close))
+                {
+                    Some(j) => i = j + 1,
+                    None => i = lines.len(),
+                }
+                continue;
+            }
             if t.is_empty() || t.starts_with(cmt) {
                 i += 1;
                 continue;
@@ -806,5 +826,26 @@ hl.monitor({\n  output = \"eDP-1\", -- (x)\n  mode = \"preferred\",\n})\n";
         let c = scan_in(&d).unwrap();
         assert_eq!((c.len(), c[0].end_line), (1, 2));
         assert!(validate_disable(&c).is_ok());
+    }
+
+    #[test]
+    fn comentario_largo_lua_y_apostrofe_en_conf() {
+        let d = tmp("largo");
+        w(
+            &d,
+            "hyprland.lua",
+            "--[[\nhl.monitor({ output = \"A\" })\n]]\nhl.monitor({ output = \"B\" })\n",
+        );
+        let c = scan_in(&d).unwrap();
+        assert_eq!(c.len(), 1, "{c:?}");
+        assert_eq!(c[0].start_line, 4);
+        let d = tmp("apostrofe");
+        w(
+            &d,
+            "hyprland.conf",
+            "monitorv2 {\n  output = desc:Bob's TV\n  mode = 1920x1080\n}\nbind = a,b\n",
+        );
+        let c = scan_in(&d).unwrap();
+        assert_eq!((c[0].start_line, c[0].end_line), (1, 4));
     }
 }

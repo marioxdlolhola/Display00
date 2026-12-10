@@ -40,7 +40,7 @@ import {
 } from "./lib/api";
 import { isNoHyprland, restoreSummary, takeoverSummary } from "./lib/conflicts";
 import { showUpdatePill } from "./lib/updates";
-import { arrange } from "./lib/layout";
+import { arrange, layoutProblem } from "./lib/layout";
 import { settle } from "./lib/snap";
 import { systemInfo } from "./lib/api";
 import { isInternal, logicalSize, type ConfigPreview, type Monitor, type SystemInfo, type UpdateStatus } from "./lib/types";
@@ -195,6 +195,17 @@ export default function App() {
     };
   }, [load, flash]);
 
+  // Red de seguridad: si el aviso de reversión del backend no llegara, no dejar el
+  // diálogo atascado con la cuenta atrás a cero.
+  useEffect(() => {
+    if (pending === null) return;
+    const t = setTimeout(() => {
+      setPending(null);
+      load();
+    }, (pending + 20) * 1000);
+    return () => clearTimeout(t);
+  }, [pending !== null, load]); // eslint-disable-line react-hooks/exhaustive-deps
+
   useEffect(() => {
     if (!toast) return;
     const t = setTimeout(() => setToast(null), toast.kind === "error" ? 9000 : 3500);
@@ -262,7 +273,15 @@ export default function App() {
     flash("Pantallas organizadas una junto a otra");
   };
 
+  const problem = useMemo(() => layoutProblem(monitors), [monitors]);
+
   const apply = async (list: Monitor[] = monitors) => {
+    if (pending !== null) return; // ya hay una prueba en curso
+    const p = layoutProblem(list);
+    if (p) {
+      flash(p, "error");
+      return;
+    }
     setBusy(true);
     setError(null);
     try {
@@ -365,7 +384,7 @@ export default function App() {
     if (e.length > 0) setWhatsNew(e);
   }, [sysInfo, modalOpen, changelog]);
   act.current = {
-    apply: () => void (dirty && !busy && apply()),
+    apply: () => void (dirty && !busy && !problem && apply()),
     discard: () => void (dirty && !busy && discard()),
     undo,
     nudge: (dx, dy) => {
@@ -566,11 +585,11 @@ export default function App() {
 
       {(dirty || busy) && (
         <div className="action-bar">
-          <span>Tienes cambios sin aplicar</span>
+          <span className={problem ? "warn" : undefined}>{problem ?? "Tienes cambios sin aplicar"}</span>
           <button onClick={discard} disabled={busy} title="Descartar (Esc)">
             Descartar
           </button>
-          <button className="primary" disabled={busy} onClick={() => apply()} title="Aplicar (Ctrl+Intro)">
+          <button className="primary" disabled={busy || !!problem} onClick={() => apply()} title="Aplicar (Ctrl+Intro)">
             {busy ? "Aplicando…" : "Aplicar cambios"}
           </button>
         </div>

@@ -6,9 +6,17 @@ on:
 permissions:
   contents: write
 
+# Solo se publica una release por etiqueta a la vez.
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
 jobs:
   release:
+    # ubuntu-22.04 (glibc 2.35) fija la glibc mínima de deb/rpm/AppImage/tar.gz. No subir a
+    # ubuntu-24.04 sin avisar: dejaría fuera Debian 12 y Ubuntu 22.04. Solo x86_64.
     runs-on: ubuntu-22.04
+    timeout-minutes: 60
     steps:
       - uses: actions/checkout@v4
       - name: Tag matches the app version
@@ -38,6 +46,16 @@ jobs:
         run: pnpm tauri build
         env:
           NO_STRIP: "true"
+      - name: Check glibc floor (2.35)
+        run: |
+          # Se compila en ubuntu-22.04 (glibc 2.35): ningún binario puede exigir más, o
+          # dejaría de arrancar en Debian 12 / Ubuntu 22.04 (y el updater lo instalaría).
+          for b in target/release/display00 target/release/display00d; do
+            max="$(objdump -T "$b" | grep -o 'GLIBC_[0-9.]*' | sed 's/GLIBC_//' | sort -V | tail -1)"
+            echo "$b requiere glibc <= ${max:-?}"
+            [ -z "$max" ] || [ "$(printf '%s\n2.35\n' "$max" | sort -V | tail -1)" = "2.35" ] \
+              || { echo "::error title=glibc::$b exige glibc $max (> 2.35)"; exit 1; }
+          done
       - name: Assemble artifacts
         run: |
           VERSION="${GITHUB_REF_NAME#v}"

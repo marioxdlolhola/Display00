@@ -28,6 +28,11 @@ jobs:
         with:
           node-version: 22
           cache: pnpm
+      - name: Sintaxis de scripts
+        run: |
+          bash -n scripts/install.sh
+          for f in packaging/scripts/*.sh; do sh -n "$f"; done
+          sh -n packaging/arch/display00.install
       - run: pnpm install --frozen-lockfile
       - run: pnpm build
       - run: pnpm test:ui

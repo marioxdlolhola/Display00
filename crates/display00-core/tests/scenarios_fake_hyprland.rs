@@ -1,0 +1,401 @@
+//! Ciclos completos del daemon (`AutoConfig::tick` + `Clamshell::tick`) contra un Hyprland
+//! simulado (ver `tests/fakehypr`): desconexión del externo con la tapa cerrada, daemon o
+//! Hyprland reiniciados con estado obsoleto, perfiles hostiles... En todos se vigila que no
+//! haya ningún instante sin pantalla visible (`Session::black_screen`).
+//!
+//! La tapa se lee de ACPI real (`/proc/acpi/button/lid`, no inyectable): las expectativas
+//! se calculan con el estado real y, en equipos sin tapa, los escenarios de tapa se omiten.
+//! Los ajustes del entorno aislado desactivan el bloqueo de sesión.
+mod common;
+mod fakehypr;
+use common::mon;
+use display00_core::Monitor;
+use display00_core::clamshell::Clamshell;
+use display00_core::lid::{self, Lid};
+use display00_core::profiles::{AutoConfig, Db, Placement};
+use fakehypr::{Session, hypr, session, write};
+use std::time::{Duration, Instant};
+
+const MODES: &[&str] = &["1920x1080@60.00Hz", "2560x1440@144.00Hz"];
+
+fn laptop() -> Monitor {
+    mon(
+        "eDP-1",
+        "Laptop Panel",
+        1920,
+        1200,
+        60.0,
+        0,
+        &["1920x1200@60.00Hz"],
+    )
+}
+fn ext(name: &str, desc: &str, x: i32) -> Monitor {
+    mon(name, desc, 2560, 1440, 144.0, x, MODES)
+}
+fn dell() -> Monitor {
+    ext("DP-1", "Dell External", 1920)
+}
+
+fn state_file() -> std::path::PathBuf {
+    fakehypr::root().join("state/display00/clamshell.json")
+}
+
+fn write_state(disabled_by_us: bool, dpms_off_by_us: bool) {
+    write(
+        &state_file(),
+        &format!(
+            r#"{{"disabled_by_us":{disabled_by_us},"dpms_off_by_us":{dpms_off_by_us},"unmirrored":[],"saved":{{"output":"desc:Laptop Panel","mode":"1920x1200@60.00","position":"0x0","scale":1.0,"transform":0,"vrr":false}}}}"#
+        ),
+    );
+}
+
+fn lid_now() -> Option<Lid> {
+    lid::state()
+}
+
+struct Daemon {
+    auto: AutoConfig,
+    cs: Clamshell,
+}
+
+impl Daemon {
+    fn start() -> Self {
+        Daemon {
+            auto: AutoConfig::default(),
+            cs: Clamshell::new(hypr()),
+        }
+    }
+    /// Un ciclo del daemon (mismo orden que `display00d`).
+    fn cycle(&mut self, s: &mut Session) {
+        let h = hypr();
+        let closed = lid_now() == Some(Lid::Closed);
+        self.auto.note_lid(closed);
+        let _ = self.auto.tick(&h, closed);
+        s.sync();
+        let _ = self.cs.tick();
+        s.sync();
+    }
+    /// Ciclos cada 250 ms hasta que `done` se cumple o pasa `max`.
+    fn run_until(
+        &mut self,
+        s: &mut Session,
+        max: Duration,
+        done: impl Fn(&Session) -> bool,
+    ) -> bool {
+        let end = Instant::now() + max;
+        loop {
+            self.cycle(s);
+            if done(s) {
+                return true;
+            }
+            if Instant::now() >= end {
+                return false;
+            }
+            std::thread::sleep(Duration::from_millis(250));
+        }
+    }
+}
+
+fn internal_on(s: &Session) -> bool {
+    !s.find("eDP-1").disabled
+}
+
+const WAIT: Duration = Duration::from_secs(8);
+
+fn known_db(monitors: &[Monitor]) -> Db {
+    let mut db = Db::default();
+    db.remember(monitors);
+    db
+}
+
+// ---------------------------------------------------------------------------
+
+#[test]
+fn unplugging_external_with_lid_closed_reenables_internal() {
+    let Some(lid) = lid_now() else { return };
+    let mut s = session();
+    let both = vec![laptop(), dell()];
+    let mut db = known_db(&both);
+    db.remember(&[laptop()]);
+    db.save().unwrap();
+    s.set(&both);
+    let mut d = Daemon::start();
+    d.run_until(&mut s, Duration::from_secs(1), |_| false);
+    if lid == Lid::Closed {
+        assert!(
+            !internal_on(&s),
+            "con tapa cerrada y externo la interna debe apagarse"
+        );
+    } else {
+        assert!(internal_on(&s));
+    }
+    // Se desenchufa el externo.
+    s.unplug("DP-1");
+    let ok = d.run_until(&mut s, WAIT, internal_on);
+    assert!(
+        ok,
+        "la interna no se reactivó tras desenchufar el externo (tapa {lid:?})"
+    );
+    // La tapa cerrada la deja activa pero con DPMS apagado.
+    if lid == Lid::Closed {
+        d.run_until(&mut s, Duration::from_secs(1), |_| false);
+        assert!(
+            !s.find("eDP-1").dpms_status,
+            "tapa cerrada sin externo: DPMS apagado"
+        );
+    }
+    // Se vuelve a enchufar: con tapa cerrada la interna se apaga otra vez.
+    s.modify(|v| v.push(dell()));
+    d.run_until(&mut s, WAIT, |s| lid == Lid::Open || !internal_on(s));
+    assert_eq!(internal_on(&s), lid == Lid::Open);
+}
+
+#[test]
+fn daemon_restarted_with_stale_disabled_by_us_and_no_external_reenables_internal() {
+    if lid_now().is_none() {
+        return;
+    }
+    let mut s = session();
+    let mut lap = laptop();
+    lap.disabled = true;
+    s.set(&[lap]);
+    // Estado persistido de un daemon anterior: la apagó él y ya no hay externo.
+    write_state(true, false);
+    known_db(&[laptop()]).save().unwrap();
+    let mut d = Daemon::start();
+    let ok = d.run_until(&mut s, WAIT, internal_on);
+    assert!(ok, "la interna sigue apagada: {:?}", s.history);
+}
+
+#[test]
+fn daemon_restarted_with_corrupt_state_and_no_output_still_recovers() {
+    if lid_now().is_none() {
+        return;
+    }
+    let mut s = session();
+    let mut lap = laptop();
+    lap.disabled = true;
+    s.set(&[lap]);
+    write(&state_file(), "{ esto no es json");
+    known_db(&[laptop()]).save().unwrap();
+    let mut d = Daemon::start();
+    let ok = d.run_until(&mut s, WAIT, internal_on);
+    assert!(
+        ok,
+        "interna apagada y sin externo, estado corrupto: {:?}",
+        s.history
+    );
+}
+
+#[test]
+fn hyprland_restarted_with_stale_state_and_external_follows_the_lid() {
+    let Some(lid) = lid_now() else { return };
+    let mut s = session();
+    // Hyprland recién arrancado: interna activa y encendida, externo conectado; el estado
+    // persistido (de la vida anterior) dice que la interna estaba apagada por nosotros.
+    s.set(&[laptop(), dell()]);
+    write_state(true, true);
+    known_db(&[laptop(), dell()]).save().unwrap();
+    let mut d = Daemon::start();
+    d.run_until(&mut s, Duration::from_secs(2), |_| false);
+    assert_eq!(internal_on(&s), lid == Lid::Open, "tapa {lid:?}");
+    assert!(!s.black_screen, "{:?}", s.history);
+}
+
+#[test]
+fn hyprland_restarted_with_stale_state_without_external_keeps_internal_on() {
+    if lid_now().is_none() {
+        return;
+    }
+    let mut s = session();
+    s.set(&[laptop()]);
+    write_state(true, true);
+    known_db(&[laptop()]).save().unwrap();
+    let mut d = Daemon::start();
+    d.run_until(&mut s, Duration::from_secs(2), |_| false);
+    assert!(internal_on(&s));
+    assert!(!s.black_screen, "{:?}", s.history);
+}
+
+#[test]
+fn release_with_internal_disabled_by_us_restores_it() {
+    let mut s = session();
+    let mut lap = laptop();
+    lap.disabled = true;
+    s.set(&[lap, dell()]);
+    write_state(true, false);
+    let mut cs = Clamshell::new(hypr());
+    cs.release().unwrap();
+    s.sync();
+    assert!(internal_on(&s));
+    assert!(s.find("eDP-1").dpms_status);
+}
+
+#[test]
+fn release_when_nothing_was_done_by_us_leaves_user_choice_alone() {
+    let mut s = session();
+    let mut lap = laptop();
+    lap.disabled = true; // la apagó el usuario
+    s.set(&[lap, dell()]);
+    write_state(false, false);
+    let mut cs = Clamshell::new(hypr());
+    cs.release().unwrap();
+    assert!(s.sync().is_empty(), "no debe tocar nada: {:?}", s.history);
+    assert!(!internal_on(&s));
+}
+
+#[test]
+fn user_disabled_internal_then_last_external_unplugged_never_stays_black() {
+    if lid_now().is_none() {
+        return;
+    }
+    let mut s = session();
+    // Perfil recordado: con el externo, la interna apagada por el usuario; sola, encendida.
+    let mut lap_off = laptop();
+    lap_off.disabled = true;
+    let mut db = known_db(&[lap_off.clone(), dell()]);
+    db.remember(&[laptop()]);
+    db.save().unwrap();
+    s.set(&[lap_off, dell()]);
+    write_state(false, false);
+    let mut d = Daemon::start();
+    d.run_until(&mut s, Duration::from_secs(1), |_| false);
+    s.unplug("DP-1");
+    let ok = d.run_until(&mut s, WAIT, internal_on);
+    assert!(
+        ok,
+        "sin ninguna salida activa y nadie reactiva la interna: {:?}",
+        s.history
+    );
+}
+
+#[test]
+fn first_run_with_only_a_disabled_internal_still_recovers() {
+    if lid_now().is_none() {
+        return;
+    }
+    // Sin base de datos (primera ejecución) y sin ninguna salida activa.
+    let mut s = session();
+    let mut lap = laptop();
+    lap.disabled = true;
+    s.set(&[lap]);
+    let mut d = Daemon::start();
+    let ok = d.run_until(&mut s, WAIT, internal_on);
+    assert!(
+        ok,
+        "primera ejecución con la única salida apagada: {:?}",
+        s.history
+    );
+}
+
+// ---- perfiles hostiles guardados, aplicados de verdad por AutoConfig::tick ----
+
+fn tick_once_with_profile(
+    live: &[Monitor],
+    edit: impl FnOnce(&mut std::collections::BTreeMap<String, Placement>),
+) -> Session {
+    let mut s = session();
+    let mut db = known_db(live);
+    let k = display00_core::profiles::key(&display00_core::profiles::physical(live));
+    edit(db.profiles.get_mut(&k).unwrap());
+    db.save().unwrap();
+    s.set(live);
+    let h = hypr();
+    let mut auto = AutoConfig::default();
+    // Primer tick: planifica y aplica lo que difiera del estado vivo.
+    let _ = auto.tick(&h, false);
+    s.sync();
+    // Segundo: no debe seguir cambiando cosas (sin bucle).
+    let _ = auto.tick(&h, false);
+    let again = s.sync();
+    assert!(
+        again.is_empty(),
+        "el daemon sigue aplicando cambios: {again:?}"
+    );
+    s
+}
+
+#[test]
+fn tick_with_profile_disabling_everything_never_goes_black() {
+    let s = tick_once_with_profile(&[laptop(), dell()], |p| {
+        p.values_mut().for_each(|x| x.enabled = false)
+    });
+    assert!(!s.black_screen, "{:?}", s.history);
+    assert!(s.get().iter().any(|m| !m.disabled));
+}
+
+#[test]
+fn tick_with_circular_mirrors_never_goes_black() {
+    let s = tick_once_with_profile(&[laptop(), dell()], |p| {
+        p.get_mut("Laptop Panel").unwrap().mirror = Some("Dell External".into());
+        p.get_mut("Dell External").unwrap().mirror = Some("Laptop Panel".into());
+    });
+    assert!(!s.black_screen, "{:?}", s.history);
+}
+
+#[test]
+fn tick_with_mirror_of_disabled_output_never_goes_black() {
+    let s = tick_once_with_profile(&[laptop(), dell()], |p| {
+        p.get_mut("Laptop Panel").unwrap().enabled = false;
+        p.get_mut("Dell External").unwrap().mirror = Some("Laptop Panel".into());
+    });
+    assert!(!s.black_screen, "{:?}", s.history);
+}
+
+#[test]
+fn tick_with_negative_overlapping_positions_applies_and_settles() {
+    let s = tick_once_with_profile(&[laptop(), dell()], |p| {
+        p.values_mut().for_each(|x| (x.x, x.y) = (-100, -100))
+    });
+    assert!(!s.black_screen);
+    assert!(s.get().iter().all(|m| !m.disabled));
+}
+
+#[test]
+fn tick_dock_mst_and_usb_c_set_of_four_settles() {
+    let live = vec![
+        laptop(),
+        ext("DP-1-1", "Dock Monitor A", 1920),
+        ext("DP-1-2", "Dock Monitor B", 4480),
+        ext("HDMI-A-1", "TV, with comma", 7040),
+    ];
+    let s = tick_once_with_profile(&live, |_| {});
+    assert!(!s.black_screen);
+}
+
+/// Controles positivos: el simulador detecta de verdad una pantalla en negro y registra
+/// las órdenes, así que los escenarios anteriores no pasan en vacío.
+#[test]
+fn control_fake_detects_disabling_the_last_output() {
+    let mut s = session();
+    s.set(&[laptop()]);
+    let cmds = [display00_core::ipc::MonitorCmd {
+        lua: String::new(),
+        classic: "desc:Laptop Panel,disable".into(),
+    }];
+    hypr().apply_monitor_cmds(&cmds).unwrap();
+    let log = s.sync();
+    assert_eq!(log.len(), 1, "{log:?}");
+    assert!(s.black_screen);
+    assert!(s.find("eDP-1").disabled);
+}
+
+#[test]
+fn control_fake_detects_circular_mirror_as_black() {
+    let mut s = session();
+    s.set(&[laptop(), dell()]);
+    let cmds = [
+        display00_core::ipc::MonitorCmd {
+            lua: String::new(),
+            classic: "desc:Laptop Panel,1920x1200@60.00,0x0,1,transform,0,vrr,0,mirror,DP-1".into(),
+        },
+        display00_core::ipc::MonitorCmd {
+            lua: String::new(),
+            classic: "desc:Dell External,2560x1440@144.00,0x0,1,transform,0,vrr,0,mirror,eDP-1"
+                .into(),
+        },
+    ];
+    hypr().apply_monitor_cmds(&cmds).unwrap();
+    s.sync();
+    assert!(s.black_screen);
+}

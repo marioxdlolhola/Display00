@@ -3,6 +3,22 @@
 Todos los cambios relevantes de Display00 se documentan en este archivo.
 El formato sigue [Keep a Changelog](https://keepachangelog.com/es-ES/1.1.0/).
 
+## [0.4.8] - 2026-12-10
+
+### Correcciones
+
+- Con la tapa del portátil cerrada y un monitor externo, recargar Hyprland (configuración Lua) ya no enciende la pantalla del portátil.
+- Display00 ya no deja nunca todas las pantallas apagadas: se corrigen perfiles guardados dañados, espejos imposibles (una pantalla que se duplica a sí misma o a una apagada), modos que no existen y el fallo al reactivar la pantalla interna; también tras suspender el equipo.
+- Los monitores idénticos que no tienen número de serie ya se distinguen correctamente.
+- El paquete .rpm ya se instala en openSUSE.
+- Las actualizaciones muestran mensajes claros cuando GitHub limita las consultas y no se instalan si tu sistema es demasiado antiguo para la nueva versión.
+- La aplicación impide aplicar disposiciones imposibles y ya no se queda atascada en la cuenta atrás de confirmación.
+
+### Mejoras
+
+- El instalador instala las dependencias según tu distribución, funciona en sistemas sin systemd y admite rutas con espacios.
+- Display00 no reescribe los archivos de configuración si no han cambiado, para evitar recargas innecesarias de Hyprland.
+
 ## [0.4.7] - 2026-12-10
 
 ### Correcciones

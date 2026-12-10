@@ -14,10 +14,15 @@ fn mode_or_preferred(m: &Monitor) -> String {
 
 /// Regla Lua de un monitor (Hyprland >= 0.55).
 pub fn lua_rule(m: &Monitor) -> String {
-    lua_rule_vrr(m, u8::from(m.vrr))
+    lua_rule_vrr(m, u8::from(m.vrr), false)
 }
 
-fn lua_rule_vrr(m: &Monitor, vrr: u8) -> String {
+/// Nombre de la variable Lua del fichero generado que dice si la interna arranca apagada.
+const LID_VAR: &str = "display00_lid_off"; // debe coincidir con LID_PRELUDE
+
+/// Con `lid_guard` (solo pantalla interna activa), la regla lleva `disabled = <variable>`:
+/// con la tapa cerrada y un externo en uso, una recarga de Hyprland no la reenciende.
+fn lua_rule_vrr(m: &Monitor, vrr: u8, lid_guard: bool) -> String {
     if m.disabled {
         return format!(
             "hl.monitor({{\n    output = {},\n    disabled = true\n}})\n",
@@ -38,9 +43,67 @@ fn lua_rule_vrr(m: &Monitor, vrr: u8) -> String {
     if let Some(src) = &m.mirror {
         s.push_str(&format!("    mirror = {},\n", lua_quote(src)));
     }
+    if lid_guard {
+        s.push_str(&format!("    disabled = {LID_VAR},\n"));
+    }
     s.push_str(&format!("    vrr = {vrr}\n}})\n"));
     s
 }
+
+/// Preludio Lua que calcula `display00_lid_off`: `true` solo si la tapa está cerrada, el
+/// modo tapa de Display00 tiene la interna apagada (`disabled_by_us` en su fichero de
+/// estado) y alguno de los externos conocidos sigue conectado. Cualquier duda (sin `io`,
+/// fichero ilegible, estado obsoleto, sin externo) da `false`: la interna queda activa y
+/// Hyprland nunca se queda sin salidas. El daemon corrige el resto en cuanto ve la recarga.
+///
+/// Solo se lee `status` de los conectores externos ya conocidos (nunca el de la interna ni
+/// el de conectores desconocidos). Leer ese fichero en sysfs puede forzar un sondeo del
+/// conector (lento en algunos DP/HDMI), por eso se hace solo si la tapa está cerrada y el
+/// modo tapa está activo: las comprobaciones previas cortan antes.
+fn lid_prelude(externals: &[String]) -> String {
+    let list = externals
+        .iter()
+        .map(|n| lua_quote(n))
+        .collect::<Vec<_>>()
+        .join(", ");
+    LID_PRELUDE.replace("@EXTERNOS@", &list)
+}
+
+const LID_PRELUDE: &str = r#"-- Display00: con la tapa cerrada y un monitor externo en uso, la pantalla interna se
+-- declara apagada para que una recarga de Hyprland no la reenciende. Si algo falla o
+-- no hay externo, queda activa.
+local function display00_probe()
+    local function read(path)
+        local f = io.open(path, "r")
+        if not f then return nil end
+        local s = f:read("*a")
+        f:close()
+        return s
+    end
+    local closed = false
+    for _, n in ipairs({ "LID", "LID0", "LID1", "LID2" }) do
+        local s = read("/proc/acpi/button/lid/" .. n .. "/state")
+        if s then
+            closed = s:find("closed", 1, true) ~= nil
+            break
+        end
+    end
+    if not closed then return false end
+    local base = os.getenv("XDG_STATE_HOME")
+    if not base or base == "" then base = (os.getenv("HOME") or "") .. "/.local/state" end
+    local st = read(base .. "/display00/clamshell.json")
+    if not (st and st:find('"disabled_by_us"%s*:%s*true')) then return false end
+    for _, name in ipairs({ @EXTERNOS@ }) do
+        for card = 0, 3 do
+            local s = read("/sys/class/drm/card" .. card .. "-" .. name .. "/status")
+            if s and s:find("^connected") then return true end
+        end
+    end
+    return false
+end
+local display00_lid_off = select(2, pcall(display00_probe)) == true
+
+"#;
 
 /// Argumento de `hyprctl keyword monitor` (la regla clásica sin `monitor=`).
 pub fn classic_keyword(m: &Monitor) -> String {
@@ -106,6 +169,8 @@ fn cmd(m: &Monitor) -> MonitorCmd {
 }
 
 fn trim_float(v: f64) -> String {
+    // Una escala no finita (db editada) rompería la regla (`inf.0`): se usa 1.
+    let v = if v.is_finite() { v } else { 1.0 };
     let s = format!("{v:.3}");
     let s = s.trim_end_matches('0').trim_end_matches('.');
     if s.contains('.') {
@@ -333,13 +398,67 @@ pub fn render_file(monitors: &[Monitor], existing: &str, lua: bool) -> String {
         conf_lines(existing)
     };
     let mut s = String::from(if lua { HEADER_LUA } else { HEADER_CONF });
-    for m in monitors {
-        // Si el modo tapa tiene la interna desactivada, se guarda su configuración
-        // real para que no arranque apagada la próxima vez.
-        let m = &clamshell::effective(m);
+    // Si el modo tapa tiene la interna desactivada, se guarda su configuración real para
+    // que no arranque apagada la próxima vez.
+    let mut shown: Vec<Monitor> = monitors.iter().map(clamshell::effective).collect();
+    // Nunca escribir una disposición sin ninguna salida activa (pantalla en negro al
+    // recargar): se rescata la interna (o la primera) con su modo preferido.
+    if !shown.is_empty() && shown.iter().all(|m| m.disabled) {
+        let i = shown.iter().position(Monitor::is_internal).unwrap_or(0);
+        let m = &mut shown[i];
+        m.disabled = false;
+        (m.width, m.height) = (0, 0);
+        if !m.scale.is_finite() || m.scale <= 0.0 {
+            m.scale = 1.0;
+        }
+    }
+    // Un monitor que se duplica a sí mismo se quedaría sin imagen.
+    for m in &mut shown {
+        if m.mirror.as_ref() == Some(&m.name) {
+            m.mirror = None;
+        }
+    }
+    // Un espejo hacia una salida desactivada, desconocida o en ciclo dejaría sin imagen:
+    // la pantalla queda como normal.
+    let snapshot: Vec<(String, bool, Option<String>)> = shown
+        .iter()
+        .map(|m| (m.name.clone(), m.disabled, m.mirror.clone()))
+        .collect();
+    for m in &mut shown {
+        let Some(src) = m.mirror.clone() else {
+            continue;
+        };
+        let mut cur = src;
+        let mut ok = false;
+        for _ in 0..=snapshot.len() {
+            match snapshot.iter().find(|(n, ..)| *n == cur) {
+                Some((_, true, _)) | None => break,
+                Some((n, false, _)) if *n == m.name => break,
+                Some((_, false, None)) => {
+                    ok = true;
+                    break;
+                }
+                Some((_, false, Some(next))) => cur = next.clone(),
+            }
+        }
+        if !ok {
+            m.mirror = None;
+        }
+    }
+    if lua && shown.iter().any(|m| m.is_internal() && !m.disabled) {
+        let mut externals: Vec<String> = shown
+            .iter()
+            .filter(|m| !m.is_internal() && !m.disabled && !m.is_virtual())
+            .map(|m| m.name.clone())
+            .collect();
+        externals.sort_unstable();
+        externals.dedup();
+        s.push_str(&lid_prelude(&externals));
+    }
+    for m in &shown {
         let vrr = previous_vrr(&previous, m, lua).unwrap_or(u8::from(m.vrr));
         s.push_str(&if lua {
-            lua_rule_vrr(m, vrr)
+            lua_rule_vrr(m, vrr, m.is_internal() && !m.disabled)
         } else {
             format!("monitor={}\n", classic_keyword_vrr(m, vrr))
         });
@@ -421,7 +540,12 @@ fn backup_existing(path: &Path, existing: &str) -> Result<(), String> {
 /// mantiene los permisos. Si no se puede crear el temporal (carpeta de solo lectura,
 /// montaje de un solo fichero...) escribe directamente.
 pub(crate) fn write_atomic(path: &Path, content: &str) -> std::io::Result<()> {
-    let real = std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
+    let real = resolve_target(path);
+    // Contenido idéntico: no se toca el fichero (Hyprland vigila su configuración y
+    // recarga con cualquier escritura o `rename`, aunque no cambie nada).
+    if std::fs::read(&real).is_ok_and(|cur| cur == content.as_bytes()) {
+        return Ok(());
+    }
     let name = real.file_name().and_then(|n| n.to_str()).unwrap_or("file");
     let tmp = real.with_file_name(format!(".{name}.d00-tmp-{}", std::process::id()));
     let attempt = || -> std::io::Result<()> {
@@ -437,6 +561,18 @@ pub(crate) fn write_atomic(path: &Path, content: &str) -> std::io::Result<()> {
     })
 }
 
+/// Ruta real donde escribir: sigue los enlaces simbólicos, también los rotos (si no, el
+/// `rename` sustituiría el enlace de los dotfiles por un fichero normal).
+fn resolve_target(path: &Path) -> PathBuf {
+    if let Ok(real) = std::fs::canonicalize(path) {
+        return real;
+    }
+    match std::fs::read_link(path) {
+        Ok(t) => path.parent().map_or(t.clone(), |p| p.join(&t)),
+        Err(_) => path.to_path_buf(),
+    }
+}
+
 /// Guarda la disposición (con copia `.bak` del fichero anterior). Devuelve la ruta.
 pub fn save(monitors: &[Monitor]) -> Result<PathBuf, String> {
     let path = target_file();
@@ -447,10 +583,13 @@ pub fn save(monitors: &[Monitor]) -> Result<PathBuf, String> {
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => String::new(),
         Err(e) => return Err(format!("No se pudo leer {}: {e}", path.display())),
     };
+    let content = render_file(monitors, &existing, lua);
+    if content == existing {
+        return Ok(path); // sin cambios: no se escribe nada (ni copia de seguridad)
+    }
     if !existing.is_empty() {
         backup_existing(&path, &existing)?;
     }
-    let content = render_file(monitors, &existing, lua);
     write_atomic(&path, &content)
         .map_err(|e| format!("No se pudo escribir {}: {e}", path.display()))?;
     Ok(path)
@@ -875,5 +1014,46 @@ hl.monitor({
         // vrr 1 previo: manda el estado actual.
         m.vrr = false;
         assert!(render_file(&[m], &lua.replace("= 2", "= 1"), true).contains("vrr = 0\n"));
+    }
+
+    #[test]
+    fn la_interna_lleva_guarda_de_tapa_y_es_idempotente() {
+        let ms = [mon("eDP-1", "Panel", 0), mon("DP-1", "AOC", 1920)];
+        let out = render_file(&ms, "", true);
+        assert!(out.contains("display00_lid_off = select("), "{out}");
+        assert!(out.contains("ipairs({ \"DP-1\" })"), "{out}");
+        assert_eq!(
+            out.matches("disabled = display00_lid_off,").count(),
+            1,
+            "{out}"
+        );
+        assert_eq!(render_file(&ms, &out, true), out);
+        // La guarda no impide releer las reglas como activas.
+        assert_eq!(parse_lua_rules(&out).len(), 2);
+        // Sin pantalla interna no hay preludio; en clásico tampoco.
+        assert!(!render_file(&ms[1..], "", true).contains("display00_lid_off"));
+        assert!(!render_file(&ms, "", false).contains("display00_lid_off"));
+    }
+
+    #[test]
+    fn nunca_se_escribe_una_disposicion_sin_salidas_activas() {
+        let mut a = mon("eDP-1", "Panel", 0);
+        a.disabled = true;
+        let out = render_file(&[a], "", true);
+        assert!(!out.contains("disabled = true"), "{out}");
+        assert!(out.contains("mode = \"preferred\""), "{out}");
+    }
+
+    #[test]
+    fn write_atomic_no_toca_si_no_cambia() {
+        let d = tmpdir("same");
+        let f = d.join("monitors.lua");
+        write_atomic(&f, "a\n").unwrap();
+        let ino = std::fs::metadata(&f).unwrap();
+        use std::os::unix::fs::MetadataExt;
+        write_atomic(&f, "a\n").unwrap();
+        assert_eq!(std::fs::metadata(&f).unwrap().ino(), ino.ino());
+        write_atomic(&f, "b\n").unwrap();
+        assert_eq!(std::fs::read_to_string(&f).unwrap(), "b\n");
     }
 }

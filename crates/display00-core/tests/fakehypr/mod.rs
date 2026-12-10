@@ -1,0 +1,261 @@
+#![allow(dead_code)]
+//! Hyprland simulado para tests de integración: un socket de control falso
+//! (`j/monitors all`, `j/version`) y un `hyprctl` falso (en `PATH`) que solo registra sus
+//! argumentos. `Session::sync` aplica esas órdenes (dialecto clásico) al "mundo" simulado y
+//! anota si en algún instante no quedó ninguna pantalla con imagen.
+//!
+//! Estado global del proceso (variables de entorno, socket): cada fichero de test que lo
+//! use es un proceso distinto, y dentro del fichero `session()` serializa los tests.
+
+use display00_core::Monitor;
+use std::io::{Read, Write};
+use std::os::unix::net::UnixListener;
+use std::path::{Path, PathBuf};
+use std::sync::{Mutex, MutexGuard, Once};
+
+static SERIAL: Mutex<()> = Mutex::new(());
+static MONS: Mutex<Vec<Monitor>> = Mutex::new(Vec::new());
+static INIT: Once = Once::new();
+static ROOT: Mutex<Option<PathBuf>> = Mutex::new(None);
+
+fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
+    m.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+pub fn root() -> PathBuf {
+    lock(&ROOT).clone().expect("session() no llamado")
+}
+
+pub struct Session {
+    _guard: MutexGuard<'static, ()>,
+    pub root: PathBuf,
+    /// Se vio (tras alguna orden) un estado sin ninguna pantalla visible.
+    pub black_screen: bool,
+    /// Todas las órdenes `hyprctl` recibidas desde el principio de la sesión.
+    pub history: Vec<String>,
+}
+
+pub fn config_dir() -> PathBuf {
+    root().join("config").join("hypr")
+}
+
+pub fn session() -> Session {
+    let guard = lock(&SERIAL);
+    INIT.call_once(init);
+    let root = root();
+    for d in ["config", "state", "backups"] {
+        let _ = std::fs::remove_dir_all(root.join(d));
+    }
+    let _ = std::fs::remove_file(root.join("run/display00-pending"));
+    let _ = std::fs::write(root.join("hyprctl.log"), "");
+    std::fs::create_dir_all(root.join("config/hypr")).unwrap();
+    std::fs::create_dir_all(root.join("config/display00")).unwrap();
+    // Nunca bloquear la sesión real del que ejecuta los tests.
+    std::fs::write(
+        root.join("config/display00/settings.json"),
+        r#"{"lidMode":true,"lockOnLidClose":false,"lockCommand":"true","autoUpdate":false}"#,
+    )
+    .unwrap();
+    lock(&MONS).clear();
+    Session {
+        _guard: guard,
+        root,
+        black_screen: false,
+        history: vec![],
+    }
+}
+
+fn init() {
+    let root = std::env::temp_dir().join(format!("display00-fakehypr-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&root);
+    let sockdir = root.join("run/hypr/fake");
+    std::fs::create_dir_all(&sockdir).unwrap();
+    std::fs::create_dir_all(root.join("bin")).unwrap();
+    let script = root.join("bin/hyprctl");
+    std::fs::write(
+        &script,
+        "#!/bin/sh\nprintf '%s\\n' \"$*\" >> \"$D00_FAKE_LOG\"\necho ok\n",
+    )
+    .unwrap();
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+    }
+    let path = format!(
+        "{}:{}",
+        root.join("bin").display(),
+        std::env::var("PATH").unwrap_or_default()
+    );
+    // SAFETY: una sola vez, antes de arrancar el servidor ni leer estas variables.
+    unsafe {
+        std::env::set_var("DISPLAY00_ASSUME_CONNECTORS", "1");
+        std::env::set_var("HOME", &root);
+        std::env::set_var("XDG_CONFIG_HOME", root.join("config"));
+        std::env::set_var("XDG_STATE_HOME", root.join("state"));
+        std::env::set_var("XDG_RUNTIME_DIR", root.join("run"));
+        std::env::set_var("DISPLAY00_BACKUP_DIR", root.join("backups"));
+        std::env::set_var("HYPRLAND_INSTANCE_SIGNATURE", "fake");
+        std::env::set_var("D00_FAKE_LOG", root.join("hyprctl.log"));
+        std::env::set_var("PATH", path);
+    }
+    let listener = UnixListener::bind(sockdir.join(".socket.sock")).unwrap();
+    std::thread::spawn(move || {
+        for conn in listener.incoming() {
+            let Ok(mut s) = conn else { continue };
+            let mut buf = [0u8; 4096];
+            let n = s.read(&mut buf).unwrap_or(0);
+            let req = String::from_utf8_lossy(&buf[..n]).to_string();
+            let body = if req.starts_with("j/monitors") {
+                serde_json::to_string(&*lock(&MONS)).unwrap()
+            } else if req.starts_with("j/version") {
+                r#"{"tag":"v0.50.0"}"#.to_string()
+            } else {
+                String::new()
+            };
+            let _ = s.write_all(body.as_bytes());
+        }
+    });
+    *lock(&ROOT) = Some(root);
+}
+
+pub fn hypr() -> display00_core::ipc::Hyprland {
+    display00_core::ipc::Hyprland::discover().expect("Hyprland falso no localizable")
+}
+
+/// Rellena `id`/`mirrorOf` de forma coherente con el campo `mirror` (nombre del origen).
+fn normalize(list: &mut [Monitor]) {
+    for (i, m) in list.iter_mut().enumerate() {
+        m.id = i as i64;
+    }
+    let ids: Vec<(String, i64)> = list.iter().map(|m| (m.name.clone(), m.id)).collect();
+    for m in list.iter_mut() {
+        m.mirror_of = match &m.mirror {
+            Some(src) => ids
+                .iter()
+                .find(|(n, _)| n == src)
+                .map_or(src.clone(), |(_, id)| id.to_string()),
+            None => "none".into(),
+        };
+    }
+}
+
+fn visible(list: &[Monitor]) -> bool {
+    // Hay imagen si alguna pantalla física está activa, no duplica a otra y su DPMS no
+    // la apaga; una duplicada solo se ve si su origen está activo y no duplica a su vez.
+    list.iter()
+        .filter(|m| !m.name.starts_with("HEADLESS") && !m.name.starts_with("FALLBACK"))
+        .any(|m| !m.disabled && m.mirror.is_none())
+}
+
+impl Session {
+    pub fn set(&self, monitors: &[Monitor]) {
+        let mut v = monitors.to_vec();
+        normalize(&mut v);
+        *lock(&MONS) = v;
+    }
+
+    pub fn get(&self) -> Vec<Monitor> {
+        lock(&MONS).clone()
+    }
+
+    pub fn find(&self, name: &str) -> Monitor {
+        self.get()
+            .into_iter()
+            .find(|m| m.name == name)
+            .unwrap_or_else(|| panic!("no hay {name}"))
+    }
+
+    pub fn modify(&self, f: impl FnOnce(&mut Vec<Monitor>)) {
+        let mut g = lock(&MONS);
+        f(&mut g);
+        normalize(&mut g);
+    }
+
+    pub fn unplug(&self, name: &str) {
+        self.modify(|v| v.retain(|m| m.name != name));
+    }
+
+    /// Lee las órdenes registradas por `hyprctl`, las aplica al mundo y las devuelve.
+    pub fn sync(&mut self) -> Vec<String> {
+        let log = std::fs::read_to_string(root().join("hyprctl.log")).unwrap_or_default();
+        std::fs::write(root().join("hyprctl.log"), "").unwrap();
+        let cmds: Vec<String> = log.lines().map(String::from).collect();
+        for line in &cmds {
+            self.history.push(line.clone());
+            if let Some(batch) = line.strip_prefix("--batch ") {
+                for part in batch.split(" ; ") {
+                    if let Some(rule) = part.trim().strip_prefix("keyword monitor ") {
+                        self.apply_rule(rule);
+                    }
+                }
+            } else if let Some(rest) = line.strip_prefix("dispatch dpms ") {
+                let mut it = rest.split_whitespace();
+                let on = it.next() == Some("on");
+                if let Some(name) = it.next() {
+                    self.modify(|v| {
+                        if let Some(m) = v.iter_mut().find(|m| m.name == name) {
+                            m.dpms_status = on;
+                        }
+                    });
+                }
+            }
+        }
+        cmds
+    }
+
+    fn apply_rule(&mut self, rule: &str) {
+        let parts: Vec<&str> = rule.split(',').collect();
+        let id = parts[0].trim();
+        let mut v = self.get();
+        if let Some(m) = v.iter_mut().find(|m| m.output_id() == id || m.name == id) {
+            if parts.get(1).map(|s| s.trim()) == Some("disable") {
+                m.disabled = true;
+            } else {
+                let was_disabled = m.disabled;
+                m.disabled = false;
+                if was_disabled {
+                    m.dpms_status = true;
+                }
+                if let Some(mode) = parts.get(1) {
+                    let mode = mode.trim().trim_end_matches("Hz");
+                    if let Some((res, hz)) = mode.split_once('@')
+                        && let Some((w, h)) = res.split_once('x')
+                        && let (Ok(w), Ok(h), Ok(hz)) = (w.parse(), h.parse(), hz.parse())
+                    {
+                        (m.width, m.height, m.refresh_rate) = (w, h, hz);
+                    }
+                }
+                if let Some(pos) = parts.get(2)
+                    && let Some((x, y)) = pos.trim().split_once('x')
+                    && let (Ok(x), Ok(y)) = (x.parse(), y.parse())
+                {
+                    (m.x, m.y) = (x, y);
+                }
+                if let Some(Ok(s)) = parts.get(3).map(|s| s.trim().parse::<f64>()) {
+                    m.scale = s;
+                }
+                m.mirror = None;
+                let mut i = 4;
+                while i + 1 < parts.len() {
+                    match parts[i].trim() {
+                        "transform" => m.transform = parts[i + 1].trim().parse().unwrap_or(0),
+                        "vrr" => m.vrr = parts[i + 1].trim() != "0",
+                        "mirror" => m.mirror = Some(parts[i + 1].trim().to_string()),
+                        _ => {}
+                    }
+                    i += 2;
+                }
+            }
+        }
+        normalize(&mut v);
+        if !visible(&v) {
+            self.black_screen = true;
+        }
+        *lock(&MONS) = v;
+    }
+}
+
+pub fn write(path: &Path, content: &str) {
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    std::fs::write(path, content).unwrap();
+}

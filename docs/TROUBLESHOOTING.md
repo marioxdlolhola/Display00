@@ -100,7 +100,7 @@ Para hacerlo permanente, copia `/usr/share/applications/display00.desktop` a `~/
 - Error de FUSE (`dlopen(): error loading libfuse.so.2`): instala FUSE 2 (`libfuse2` en Debian/Ubuntu, `fuse2` en Arch, `fuse` en Fedora), o ejecuta:
 
   ```sh
-  ./Display00_0.4.7_amd64.AppImage --appimage-extract-and-run
+  ./Display00_0.4.8_amd64.AppImage --appimage-extract-and-run
   ```
 
 - Comprueba el permiso de ejecución: `chmod +x Display00_*.AppImage`.
@@ -113,12 +113,16 @@ Sin systemd de usuario, la app usa autoarranque XDG (`~/.config/autostart/displa
 Comprobar si está corriendo:
 
 ```sh
-cat $XDG_RUNTIME_DIR/display00d.pid && pgrep -a display00d
+cat "${XDG_RUNTIME_DIR:-/tmp}"/display00d*.pid && pgrep -a display00d
 ```
 
 Con systemd, si `systemctl --user status display00d` falla con "unit not found", instala con un paquete o activa una función en la app (crea la unidad). Si da "No se encuentra display00d", comprueba que el binario está en `/usr/bin`, `/usr/local/bin`, junto a `display00` o en el `PATH` (o define `DISPLAY00D=/ruta/display00d`).
 
 El daemon espera a Hyprland si todavía no está en marcha y se reconecta si Hyprland se reinicia.
+
+## Aviso de dpkg sobre `/usr/lib/systemd/system` al desinstalar
+
+En Debian/Ubuntu, `apt remove display00` puede avisar de que el directorio `/usr/lib/systemd/system` (o `/usr/lib/systemd/user`) no se elimina. Es inocuo: el directorio es del sistema y lo comparten otros paquetes; los ficheros de Display00 sí se borran.
 
 ## Un monitor se configura mal al conectarlo
 

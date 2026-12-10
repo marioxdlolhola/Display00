@@ -271,9 +271,9 @@ impl Hyprland {
         s.set_read_timeout(Some(Duration::from_secs(5))).ok();
         s.set_write_timeout(Some(Duration::from_secs(5))).ok();
         s.write_all(cmd.as_bytes()).map_err(|e| e.to_string())?;
-        let mut out = String::new();
-        s.read_to_string(&mut out).map_err(|e| e.to_string())?;
-        Ok(out)
+        let mut out = Vec::new();
+        s.read_to_end(&mut out).map_err(|e| e.to_string())?;
+        Ok(String::from_utf8_lossy(&out).into_owned())
     }
 
     pub fn monitors(&self) -> Result<Vec<Monitor>, String> {
@@ -282,15 +282,18 @@ impl Hyprland {
             serde_json::from_str(&json).map_err(|e| format!("JSON de Hyprland inválido: {e}"))?;
         // `mirrorOf` es el id del origen ("none" si no duplica): traducirlo a nombre.
         let names: Vec<(i64, String)> = list.iter().map(|m| (m.id, m.name.clone())).collect();
+        let descs: Vec<String> = list.iter().map(|m| m.description.clone()).collect();
         for m in &mut list {
+            m.dup_desc = !m.description.is_empty()
+                && descs.iter().filter(|d| **d == m.description).count() > 1;
             m.mirror = match m.mirror_of.as_str() {
                 "" | "none" => None,
-                v => v
-                    .parse::<i64>()
-                    .ok()
-                    .and_then(|id| names.iter().find(|(i, _)| *i == id))
-                    .map(|(_, n)| n.clone())
-                    .or_else(|| Some(v.to_string())),
+                // Id numérico: si no corresponde a ningún monitor (-1, obsoleto), no es espejo.
+                v => match v.parse::<i64>() {
+                    Ok(id) => names.iter().find(|(i, _)| *i == id).map(|(_, n)| n.clone()),
+                    Err(_) => Some(v.to_string()),
+                }
+                .filter(|src| *src != m.name),
             };
         }
         Ok(list)
@@ -320,7 +323,12 @@ impl Hyprland {
     /// Ejecuta código Lua en Hyprland (`hyprctl eval`).
     pub fn eval(&self, lua: &str) -> Result<(), String> {
         let out = self.hyprctl(&["eval", lua])?;
-        if out.to_lowercase().starts_with("error") {
+        let low = out.to_lowercase();
+        // Versiones sin `eval` responden con un aviso ("unknown request", "invalid...").
+        if ["error", "unknown", "invalid"]
+            .iter()
+            .any(|p| low.starts_with(p))
+        {
             return Err(out);
         }
         Ok(())

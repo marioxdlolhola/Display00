@@ -71,17 +71,19 @@ Todo funciona en local: sin cuentas, sin red, sin telemetría.
 ## Requisitos
 
 - **Hyprland**: configuración **Lua** en 0.55+ (`hyprland.lua`) o **clásica** (`hyprland.conf`) en versiones anteriores. Se detecta sola.
-- **webkit2gtk-4.1** y GTK 3.
+- **webkit2gtk-4.1** y GTK 3. El AppImage y el tar.gz no son autocontenidos: usan WebKitGTK, GTK y fontconfig del sistema (`install.sh` comprueba e instala lo que falte; paquetes por distro en [docs/INSTALL.md](docs/INSTALL.md#dependencias-de-ejecución-targz-y-appimage)).
+- Probado en contenedores (0.4.8): Debian 12/13, Ubuntu 22.04/24.04 y Fedora 41/42 (deb/rpm) OK; openSUSE rpm arreglado; Arch y Void con tar.gz OK; Alpine/musl no soportado.
 - systemd (recomendado) o cualquier otro init: sin systemd se usa autoarranque XDG ([detalles](docs/INSTALL.md#sin-systemd-void-artix-gentoo)).
 
 | Distribución | Formato | Notas |
 |---|---|---|
-| Debian 12+, Ubuntu 22.04+, Kali, Pop!_OS, Mint | `.deb` | compilado en Ubuntu 22.04 (glibc 2.35) |
-| Fedora, openSUSE | `.rpm` | |
-| Arch, Manjaro, EndeavourOS | AUR / `makepkg` | el paquete AUR puede no estar publicado aún |
+| Debian 12+, Ubuntu 22.04+, Kali, Pop!_OS, Mint | `.deb` | compilado en Ubuntu 22.04: necesita glibc ≥ 2.35 y x86_64 |
+| Fedora, Nobara, openSUSE Tumbleweed | `.rpm` | idem (dependencias por soname, valen en ambas) |
+| Arch, Manjaro, EndeavourOS, CachyOS | AUR / `makepkg` | el paquete AUR puede no estar publicado aún |
 | NixOS / Nix | flake | módulos NixOS y Home Manager |
 | Cualquiera | AppImage, tar.gz, `install.sh` | |
-| Void, Artix, Gentoo (sin systemd) | AppImage / `install.sh` | sin systemd: [autoarranque XDG](docs/INSTALL.md#sin-systemd-void-artix-gentoo) |
+| Void, Artix, Gentoo (sin systemd) | AppImage / tar.gz / `install.sh` | sin systemd: [autoarranque XDG](docs/INSTALL.md#sin-systemd-void-artix-gentoo) y una línea en la config de Hyprland |
+| Alpine / musl, aarch64, glibc < 2.35 | solo `install.sh` (desde el código) | sin binarios publicados ni actualización automática ([detalles](docs/INSTALL.md#compatibilidad-de-los-binarios-publicados)) |
 
 ## Instalación rápida
 
@@ -89,14 +91,14 @@ Descarga desde la [última release](https://github.com/marioxdlolhola/Display00/
 
 ```sh
 # Debian / Ubuntu / Mint / Pop!_OS / Kali
-wget https://github.com/marioxdlolhola/Display00/releases/latest/download/Display00_0.4.7_amd64.deb
-sudo apt install ./Display00_0.4.7_amd64.deb
+wget https://github.com/marioxdlolhola/Display00/releases/latest/download/Display00_0.4.8_amd64.deb
+sudo apt install ./Display00_0.4.8_amd64.deb
 
 # Fedora
-sudo dnf install https://github.com/marioxdlolhola/Display00/releases/latest/download/Display00-0.4.7-1.x86_64.rpm
+sudo dnf install https://github.com/marioxdlolhola/Display00/releases/latest/download/Display00-0.4.8-1.x86_64.rpm
 
 # openSUSE
-sudo zypper install --allow-unsigned-rpm https://github.com/marioxdlolhola/Display00/releases/latest/download/Display00-0.4.7-1.x86_64.rpm
+sudo zypper install --allow-unsigned-rpm https://github.com/marioxdlolhola/Display00/releases/latest/download/Display00-0.4.8-1.x86_64.rpm
 
 # Arch (garantizado, desde el repositorio)
 git clone https://github.com/marioxdlolhola/Display00 && cd Display00/packaging/arch && makepkg -si
@@ -105,11 +107,11 @@ git clone https://github.com/marioxdlolhola/Display00 && cd Display00/packaging/
 nix run github:marioxdlolhola/Display00
 
 # Cualquier distro
-wget https://github.com/marioxdlolhola/Display00/releases/latest/download/Display00_0.4.7_amd64.AppImage
-chmod +x Display00_0.4.7_amd64.AppImage && ./Display00_0.4.7_amd64.AppImage
+wget https://github.com/marioxdlolhola/Display00/releases/latest/download/Display00_0.4.8_amd64.AppImage
+chmod +x Display00_0.4.8_amd64.AppImage && ./Display00_0.4.8_amd64.AppImage
 ```
 
-> Si hay una versión posterior a 0.4.7, cambia el número en el nombre del archivo (consulta la página de la release).
+> Si hay una versión posterior a 0.4.8, cambia el número en el nombre del archivo (consulta la página de la release).
 
 ## Abrir Display00
 
