@@ -44,25 +44,41 @@ struct Inhibitor {
     warned: bool,
 }
 
+const PR_SET_PDEATHSIG: std::ffi::c_int = 1;
+const SIGTERM: std::ffi::c_ulong = 15;
+
+unsafe extern "C" {
+    fn prctl(option: std::ffi::c_int, ...) -> std::ffi::c_int;
+}
+
 /// Programas que piden un inhibidor a logind (systemd) o a elogind.
 const INHIBIT_TOOLS: [&str; 2] = ["systemd-inhibit", "elogind-inhibit"];
 
 impl Inhibitor {
     fn spawn() -> Option<Child> {
+        use std::os::unix::process::CommandExt;
         INHIBIT_TOOLS.iter().find_map(|tool| {
-            Command::new(tool)
-                .args([
-                    "--what=handle-lid-switch",
-                    "--who=Display00",
-                    "--why=Display00 gestiona la tapa del portátil",
-                    "--mode=block",
-                    "cat",
-                ])
-                .stdin(Stdio::piped())
-                .stdout(Stdio::null())
-                .stderr(Stdio::null())
-                .spawn()
-                .ok()
+            let mut cmd = Command::new(tool);
+            // SAFETY: solo llama a prctl (async-signal-safe) entre fork y exec.
+            unsafe {
+                cmd.pre_exec(|| {
+                    // Si el daemon muere (SIGTERM al reiniciar), el inhibidor muere con él.
+                    prctl(PR_SET_PDEATHSIG, SIGTERM);
+                    Ok(())
+                });
+            }
+            cmd.args([
+                "--what=handle-lid-switch",
+                "--who=Display00",
+                "--why=Display00 gestiona la tapa del portátil",
+                "--mode=block",
+                "cat",
+            ])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .ok()
         })
     }
 

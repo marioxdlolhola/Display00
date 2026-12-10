@@ -245,12 +245,25 @@ X-GNOME-Autostart-enabled=true
     )
 }
 
-/// Rutas que sobreviven a la app (instaladas por paquete): se usan sin copiar.
+/// Rutas que sobreviven a la app (paquete, `install.sh` en `~/.local/bin`): se usan sin
+/// copiar. Quedan fuera las compilaciones (`target/`) y los montajes de AppImage.
 fn is_stable_path(p: &Path) -> bool {
+    stable_in(p, &home())
+}
+
+fn stable_in(p: &Path, home: &Path) -> bool {
+    use std::path::Component;
+    if p.components()
+        .any(|c| matches!(c, Component::Normal(n) if n == "target"))
+        || p.starts_with("/tmp")
+    {
+        return false;
+    }
+    let local_bin = (!home.as_os_str().is_empty()).then(|| home.join(".local/bin"));
     ["/usr/", "/opt/", "/nix/store/", "/run/current-system/"]
         .iter()
         .any(|d| p.starts_with(d))
-        && std::env::var_os("APPIMAGE").is_none()
+        || local_bin.is_some_and(|d| p.starts_with(d))
 }
 
 /// Binario a usar: el de sistema tal cual, o una copia en `~/.local/share/display00/`
@@ -441,6 +454,25 @@ mod tests {
         let d = desktop_file(Path::new("/tmp/a b/display00d"));
         assert!(d.contains("Exec=\"/tmp/a b/display00d\"\n"), "{d}");
         assert!(d.starts_with("[Desktop Entry]"));
+    }
+
+    #[test]
+    fn rutas_estables_locales_y_dev() {
+        let h = Path::new("/home/u");
+        assert!(stable_in(Path::new("/home/u/.local/bin/display00d"), h));
+        assert!(stable_in(Path::new("/usr/local/bin/display00d"), h));
+        assert!(!stable_in(
+            Path::new("/home/u/.local/share/display00/display00d"),
+            h
+        ));
+        assert!(!stable_in(
+            Path::new("/home/u/g/D/target/release/display00d"),
+            h
+        ));
+        assert!(!stable_in(
+            Path::new("/tmp/.mount_abc/usr/bin/display00d"),
+            h
+        ));
     }
 
     #[test]

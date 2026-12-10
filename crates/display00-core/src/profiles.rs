@@ -12,7 +12,7 @@
 //!    la máxima resolución con la máxima tasa de refresco, y los que no estaban antes se
 //!    colocan a la derecha. El resultado se guarda como perfil de esa combinación.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
@@ -316,7 +316,12 @@ pub fn plan(db: &mut Db, monitors: &[Monitor], previous: Option<&[String]>) -> P
             }
             new_monitors.push(id.clone());
         }
-        let keep_position = previous.is_none_or(|p| p.contains(id));
+        // Un monitor desconocido (sin posición recordada) siempre se coloca sin solapar,
+        // aunque no haya estado previo (daemon arrancando con él ya conectado).
+        let keep_position = match previous {
+            Some(p) => p.contains(id),
+            None => db.positions.contains_key(id) || db.monitors.contains_key(id),
+        };
         desired.push((id.clone(), d, !keep_position));
     }
 
@@ -590,6 +595,30 @@ mod tests {
     }
 
     #[test]
+    fn mismo_par_deseado_vivo_se_aplica_dos_veces_como_mucho() {
+        let mut a = HashMap::new();
+        assert!(may_apply(&mut a, "x".into()));
+        assert!(may_apply(&mut a, "x".into()));
+        assert!(!may_apply(&mut a, "x".into()));
+        assert!(!may_apply(&mut a, "x".into()));
+        assert!(may_apply(&mut a, "y".into()));
+        // Alternar entre dos estados tampoco reinicia la cuenta.
+        assert!(!may_apply(&mut a, "x".into()));
+    }
+
+    #[test]
+    fn la_huella_distingue_el_estado_en_vivo() {
+        let mut want = laptop(0);
+        want.vrr = false;
+        let mut live = laptop(0);
+        live.vrr = true;
+        let a = attempt_fingerprint(&[want.clone()], &[live.clone()]);
+        assert_eq!(a, attempt_fingerprint(&[want.clone()], &[live.clone()]));
+        live.x = 5;
+        assert_ne!(a, attempt_fingerprint(&[want], &[live]));
+    }
+
+    #[test]
     fn ignora_salidas_virtuales() {
         let h = mon("HEADLESS-1", "", 1920, 1080, 60.0, 0, &[]);
         assert!(physical(&[laptop(0), h]).len() == 1);
@@ -642,6 +671,40 @@ pub struct AutoConfig {
     /// Disposición pendiente de volcar al fichero de monitores.
     sync_pending: Option<(Instant, Vec<Monitor>)>,
     lid_closed: Option<bool>,
+    /// Intentos de aplicar por huella (deseado+vivo); se vacía cuando no queda nada por aplicar.
+    attempts: HashMap<String, u32>,
+}
+
+/// Huella de un intento de aplicar: lo deseado frente a lo que había en vivo.
+fn attempt_fingerprint(to_apply: &[Monitor], monitors: &[Monitor]) -> String {
+    let rows: Vec<String> = to_apply
+        .iter()
+        .map(|d| {
+            let live = monitors.iter().find(|m| m.name == d.name);
+            format!(
+                "{}|{:?}|{:?}",
+                d.name,
+                MonitorConf::of(d),
+                live.map(|m| (MonitorConf::of(m), m.x, m.y, m.disabled, &m.mirror))
+            )
+        })
+        .collect();
+    format!("{rows:?}")
+}
+
+/// Máximo de intentos de aplicar el mismo estado deseado sobre el mismo estado en vivo.
+const MAX_ATTEMPTS: u32 = 2;
+
+/// Registra un intento y dice si se puede aplicar: un mismo par (deseado, vivo) se
+/// aplica como mucho [`MAX_ATTEMPTS`] veces; después Hyprland no lo acepta. Se cuenta
+/// por huella (no solo la última) para cortar también ciclos que alternan estados.
+fn may_apply(attempts: &mut HashMap<String, u32>, fp: String) -> bool {
+    let n = attempts.entry(fp).or_insert(0);
+    if *n >= MAX_ATTEMPTS {
+        return false;
+    }
+    *n += 1;
+    true
 }
 
 impl AutoConfig {
@@ -860,7 +923,26 @@ impl AutoConfig {
                 .find(|d| d.name == actual.name)
                 .map_or(!actual.disabled, |d| !d.disabled)
         });
-        if !to_apply.is_empty() && would_be_active {
+        if to_apply.is_empty() {
+            self.attempts.clear();
+        }
+        let mut gave_up = false;
+        if !to_apply.is_empty()
+            && would_be_active
+            && !may_apply(
+                &mut self.attempts,
+                attempt_fingerprint(&to_apply, &monitors),
+            )
+        {
+            // Hyprland no ha aceptado el ajuste: se da por bueno el estado real.
+            let names: Vec<&str> = to_apply.iter().map(|m| m.name.as_str()).collect();
+            clamshell::log(&format!(
+                "Hyprland no aceptó la configuración de {}; se recuerda el estado real",
+                names.join(", ")
+            ));
+            db.remember(&monitors);
+            gave_up = true;
+        } else if !to_apply.is_empty() && would_be_active {
             clamshell::log(&format!(
                 "{} ({}): aplicando {} monitor(es)",
                 if plan.from_profile {
@@ -876,8 +958,8 @@ impl AutoConfig {
         db.save()?;
         self.settle();
         if !skip_internal {
-            self.queue_sync(&plan.desired);
+            self.queue_sync(if gave_up { &monitors } else { &plan.desired });
         }
-        Ok(!to_apply.is_empty())
+        Ok(!to_apply.is_empty() && !gave_up)
     }
 }

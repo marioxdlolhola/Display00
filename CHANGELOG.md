@@ -3,6 +3,19 @@
 Todos los cambios relevantes de Display00 se documentan en este archivo.
 El formato sigue [Keep a Changelog](https://keepachangelog.com/es-ES/1.1.0/).
 
+## [0.4.1] - 2026-12-10
+
+### Correcciones
+
+- El servicio ya no reaplica la configuración en bucle cuando Hyprland no acepta un ajuste; se recuerda el estado real.
+- El servicio ya no deja procesos huérfanos al reiniciarse.
+- La app ya no cambia la ruta del servicio en instalaciones locales.
+- Una pantalla nueva conectada antes de iniciar sesión ya no se superpone a las demás.
+
+### Mejoras
+
+- El servicio configura y recuerda las pantallas nuevas aunque la app esté cerrada.
+
 ## [0.4.0] - 2026-12-10
 
 ### Novedades
