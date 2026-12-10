@@ -7,11 +7,7 @@ use crate::ipc::Hyprland;
 use crate::monitor::Monitor;
 
 fn mode_or_preferred(m: &Monitor) -> String {
-    if m.width == 0 || m.height == 0 {
-        "preferred".into()
-    } else {
-        m.mode()
-    }
+    crate::modes::output_mode(m)
 }
 
 /// Regla Lua de un monitor (Hyprland >= 0.55).
@@ -187,8 +183,15 @@ pub fn parse_lua_rules(
             if field(&block, "disabled") == Some("true") {
                 return None;
             }
-            let (res, hz) = field(&block, "mode")?.split_once('@')?;
-            let (w, h) = res.split_once('x')?;
+            let mode = field(&block, "mode")?;
+            let (w, h, hz) = match crate::modes::parse_modeline(mode) {
+                Some((w, h, hz)) => (w.to_string(), h.to_string(), format!("{hz:.2}")),
+                None => {
+                    let (res, hz) = mode.split_once('@')?;
+                    let (w, h) = res.split_once('x')?;
+                    (w.to_string(), h.to_string(), hz.to_string())
+                }
+            };
             let pos = field(&block, "position")
                 .and_then(|p| p.split_once('x'))
                 .and_then(|(x, y)| Some((x.parse().ok()?, y.parse().ok()?)));

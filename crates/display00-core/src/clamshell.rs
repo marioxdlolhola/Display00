@@ -41,7 +41,7 @@ impl SavedOutput {
     fn from_monitor(m: &Monitor) -> Self {
         Self {
             output: m.output_id(),
-            mode: m.mode(),
+            mode: crate::modes::output_mode(m),
             position: format!("{}x{}", m.x, m.y),
             scale: m.scale,
             transform: m.transform,
@@ -434,7 +434,7 @@ pub fn effective(m: &Monitor) -> Monitor {
 }
 
 pub fn log(msg: &str) {
-    eprintln!("[display00d] {msg}");
+    eprintln!("[Display00] {msg}");
 }
 
 #[cfg(test)]

@@ -147,17 +147,18 @@ export function MonitorPanel({ monitor: m, monitors, onChange }: Props) {
   const resolutions = [...new Map(modes.map((md) => [resKey(md.width, md.height), md])).values()]
     .sort((a, b) => b.width * b.height - a.width * a.height);
 
-  // Tasas de refresco disponibles para la resolución actual, de mayor a menor.
-  const rates = [
-    ...new Set(
-      modes
-        .filter((md) => md.width === m.width && md.height === m.height)
-        .map((md) => md.refreshRate.toFixed(2)),
-    ),
-  ].sort((a, b) => +b - +a);
-  const currentRate = m.refreshRate.toFixed(2);
-  if (!rates.includes(currentRate)) rates.unshift(currentRate);
-
+  // Tasas de refresco para la resolución actual, de mayor a menor. Las casi iguales
+  // (120 / 119,98 / 119,88) son una sola opción: el núcleo elige la variante "de PC"
+  // por HDMI para que no cambie el rango de color.
+  const groups = new Map<number, number>();
+  for (const md of modes) {
+    if (md.width !== m.width || md.height !== m.height) continue;
+    const k = Math.round(md.refreshRate);
+    groups.set(k, Math.max(groups.get(k) ?? 0, md.refreshRate));
+  }
+  const currentGroup = Math.round(m.refreshRate);
+  if (!groups.has(currentGroup)) groups.set(currentGroup, m.refreshRate);
+  const rates = [...groups.entries()].sort((a, b) => b[0] - a[0]);
   const changeResolution = (key: string) => {
     const [w, h] = key.split("x").map(Number);
     // Al cambiar de resolución, la tasa de refresco más alta disponible.
@@ -168,7 +169,7 @@ export function MonitorPanel({ monitor: m, monitors, onChange }: Props) {
   };
 
   const maxPixels = resolutions[0] ? resolutions[0].width * resolutions[0].height : 0;
-  const maxRate = Math.max(...rates.map(Number));
+  const maxRate = rates[0]?.[0];
 
   return (
     <aside className="panel">
@@ -212,12 +213,16 @@ export function MonitorPanel({ monitor: m, monitors, onChange }: Props) {
           <div className="field">
             <span>Frecuencia de actualización</span>
             <select
-              value={currentRate}
-              onChange={(e) => onChange({ refreshRate: +e.target.value })}
+              value={currentGroup}
+              onChange={(e) => {
+                const k = +e.target.value;
+                // Si ya está en esa frecuencia, no cambiar la variante.
+                if (k !== currentGroup) onChange({ refreshRate: groups.get(k)! });
+              }}
             >
-              {rates.map((r) => (
-                <option key={r} value={r}>
-                  {Math.round(+r * 100) / 100} Hz{+r === maxRate ? "  (máxima)" : ""}
+              {rates.map(([k]) => (
+                <option key={k} value={k}>
+                  {k} Hz{k === maxRate ? "  (máxima)" : ""}
                 </option>
               ))}
             </select>

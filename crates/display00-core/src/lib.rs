@@ -4,6 +4,7 @@ pub mod clamshell;
 pub mod config;
 pub mod ipc;
 pub mod lid;
+pub mod modes;
 pub mod monitor;
 pub mod profiles;
 pub mod service;

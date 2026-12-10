@@ -14,6 +14,7 @@ Gestor de pantallas para **Hyprland**, ligero y 100 % local. Backend en **Rust**
 - **Duplicar pantalla** (solo en pantallas externas): una pantalla HDMI/DP puede mostrar lo mismo que la del portátil u otra externa. Si duplica la del portátil y se cierra la tapa, pasa a ser la principal y vuelve a duplicar al abrirla.
 - **Tema claro y oscuro** (o "Sistema", que sigue al escritorio), desde Ajustes o el botón de la barra superior.
 - **Imán al colocar pantallas**: se enganchan a bordes, alineaciones y centros (con guías), y al soltar nunca quedan sueltas ni solapadas. Con **Ctrl** se mueven libremente.
+- **Colores intactos por HDMI**: los modos "de televisión" (60 o 120 Hz exactos) hacen que la gráfica envíe rango de color limitado y el negro se vea gris. Display00 usa siempre el modo equivalente de PC (119,98 Hz) o, si no existe, un modeline CVT con borrado reducido.
 - **Tiempo real**: la app refleja al instante los cambios de monitores y de la tapa, sin perder lo que estés editando.
 - **Modo tapa** (en la pantalla interna): al cerrar la tapa con un monitor HDMI/DisplayPort activo, ese pasa a ser el único. Si se apaga el externo con la tapa cerrada, el equipo sigue encendido y todo se recupera al encender un monitor o abrir la tapa. Lo gestiona el daemon `display00d`.
 - **Aplicar cambios** en caliente con confirmación al estilo Windows: si no se confirma en 15 s se revierte solo (la cuenta atrás corre en el backend, funciona aunque te quedes sin imagen).
