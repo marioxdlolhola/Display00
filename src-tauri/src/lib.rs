@@ -106,6 +106,7 @@ async fn set_auto_configure(enabled: bool) -> Result<Settings, String> {
 struct KnownMonitor {
     id: String,
     conf: profiles::MonitorConf,
+    position: Option<profiles::Position>,
     connected: bool,
     profiles: usize,
 }
@@ -129,6 +130,7 @@ async fn known_monitors() -> Result<Vec<KnownMonitor>, String> {
         .map(|(id, conf)| KnownMonitor {
             id: id.clone(),
             conf: conf.clone(),
+            position: db.positions.get(id).copied(),
             connected: connected.contains(id),
             profiles: db.profiles.values().filter(|p| p.contains_key(id)).count(),
         })

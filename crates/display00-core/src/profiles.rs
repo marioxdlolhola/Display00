@@ -64,11 +64,19 @@ pub struct Placement {
     pub conf: MonitorConf,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Position {
+    pub x: i32,
+    pub y: i32,
+}
+
 #[derive(Debug, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 pub struct Db {
     /// Configuración por monitor (clave: identificador EDID).
     pub monitors: BTreeMap<String, MonitorConf>,
+    /// Última posición de cada monitor, para combinaciones que aún no tienen disposición.
+    pub positions: BTreeMap<String, Position>,
     /// Disposición por combinación (clave: identificadores ordenados, unidos por " + ").
     pub profiles: BTreeMap<String, BTreeMap<String, Placement>>,
 }
@@ -85,7 +93,16 @@ fn path() -> PathBuf {
 impl Db {
     /// `None` si todavía no existe (primera ejecución).
     pub fn load() -> Option<Self> {
-        serde_json::from_str(&std::fs::read_to_string(path()).ok()?).ok()
+        let mut db: Self = serde_json::from_str(&std::fs::read_to_string(path()).ok()?).ok()?;
+        // Ficheros anteriores sin posiciones por monitor: tomarlas de las disposiciones.
+        for profile in db.profiles.values() {
+            for (id, p) in profile.iter().filter(|(_, p)| p.enabled) {
+                db.positions
+                    .entry(id.clone())
+                    .or_insert(Position { x: p.x, y: p.y });
+            }
+        }
+        Some(db)
     }
 
     pub fn save(&self) -> Result<(), String> {
@@ -102,8 +119,11 @@ impl Db {
     pub fn seed(monitors: &[Monitor]) -> Self {
         let mut db = Db::default();
         if let Ok(src) = std::fs::read_to_string(config::target_file()) {
-            for (output, conf) in config::parse_lua_rules(&src) {
+            for (output, conf, pos) in config::parse_lua_rules(&src) {
                 let id = output.strip_prefix("desc:").unwrap_or(&output).to_string();
+                if let Some((x, y)) = pos {
+                    db.positions.insert(id.clone(), Position { x, y });
+                }
                 db.monitors.insert(id, conf);
             }
         }
@@ -119,6 +139,8 @@ impl Db {
         for (id, m) in &physical {
             if !m.disabled {
                 self.monitors.insert(id.clone(), MonitorConf::of(m));
+                self.positions
+                    .insert(id.clone(), Position { x: m.x, y: m.y });
             }
             let conf = self
                 .monitors
@@ -143,6 +165,7 @@ impl Db {
     /// Olvida un monitor y todos los perfiles en los que aparece.
     pub fn forget(&mut self, id: &str) {
         self.monitors.remove(id);
+        self.positions.remove(id);
         self.profiles.retain(|_, p| !p.contains_key(id));
     }
 }
@@ -211,6 +234,12 @@ fn logical_size(m: &Monitor) -> (i32, i32) {
     ((w as f64 / s).round() as i32, (h as f64 / s).round() as i32)
 }
 
+fn overlaps(a: &Monitor, b: &Monitor) -> bool {
+    let (aw, ah) = logical_size(a);
+    let (bw, bh) = logical_size(b);
+    a.x < b.x + bw && b.x < a.x + aw && a.y < b.y + bh && b.y < a.y + ah
+}
+
 /// Resultado de planificar una combinación de monitores.
 pub struct Plan {
     /// Estado deseado de cada monitor físico.
@@ -264,7 +293,30 @@ pub fn plan(db: &mut Db, monitors: &[Monitor], previous: Option<&[String]>) -> P
         desired.push((id.clone(), d, !keep_position));
     }
 
-    // Los que no estaban antes, a la derecha de los demás (en orden de conexión).
+    // Los que no estaban antes vuelven a su última posición si no se solapa con nadie...
+    for i in 0..desired.len() {
+        let Some(pos) = db
+            .positions
+            .get(&desired[i].0)
+            .copied()
+            .filter(|_| desired[i].2)
+        else {
+            continue;
+        };
+        let mut candidate = desired[i].1.clone();
+        (candidate.x, candidate.y) = (pos.x, pos.y);
+        let free = desired
+            .iter()
+            .enumerate()
+            .filter(|(j, (_, m, place))| *j != i && !*place && !m.disabled)
+            .all(|(_, (_, m, _))| !overlaps(&candidate, m));
+        if free {
+            let d = &mut desired[i];
+            (d.1.x, d.1.y, d.1.disabled, d.2) = (pos.x, pos.y, false, false);
+        }
+    }
+
+    // ...y si no, a la derecha de los demás (en orden de conexión).
     for i in 0..desired.len() {
         if !desired[i].2 {
             continue;
@@ -395,6 +447,36 @@ mod tests {
         assert!(plan.from_profile);
         assert_eq!(plan.desired[0].x, 2560);
         assert_eq!(plan.desired[1].x, 0);
+    }
+
+    #[test]
+    fn monitor_vuelve_a_su_ultima_posicion_en_combinacion_nueva() {
+        let mut db = Db::default();
+        db.remember(&[laptop(0)]);
+        // Este monitor estuvo a la izquierda (x = -2560) en otra mesa.
+        db.positions
+            .insert("Ext".into(), Position { x: -2560, y: 100 });
+        let ext = mon("DP-1", "Ext", 2560, 1440, 144.0, 1920, FAST);
+        let plan = plan(&mut db, &[laptop(0), ext], Some(&["Lenovo".into()]));
+        assert_eq!((plan.desired[1].x, plan.desired[1].y), (-2560, 100));
+    }
+
+    #[test]
+    fn ultima_posicion_solapada_se_coloca_a_la_derecha() {
+        let mut db = Db::default();
+        db.remember(&[laptop(0)]);
+        db.positions.insert("Ext".into(), Position { x: 500, y: 0 }); // encima del portátil
+        let ext = mon("DP-1", "Ext", 2560, 1440, 144.0, 0, FAST);
+        let plan = plan(&mut db, &[laptop(0), ext], Some(&["Lenovo".into()]));
+        assert_eq!((plan.desired[1].x, plan.desired[1].y), (1920, 0));
+    }
+
+    #[test]
+    fn al_confirmar_se_guarda_la_posicion_por_monitor() {
+        let mut db = Db::default();
+        let ext = mon("DP-1", "Ext", 2560, 1440, 144.0, 4513, FAST);
+        db.remember(&[laptop(0), ext]);
+        assert_eq!(db.positions["Ext"], Position { x: 4513, y: 0 });
     }
 
     #[test]

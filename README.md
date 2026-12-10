@@ -4,7 +4,7 @@ Gestor de pantallas para **Hyprland**, ligero y 100 % local. Backend en **Rust**
 
 ## Funciones actuales
 
-- **Memoria de monitores**: cada monitor (identificado por su EDID: fabricante, modelo y nº de serie) recuerda su resolución, refresco, escala, rotación y VRR; cada combinación de monitores recuerda su disposición. Al conectar un monitor nuevo se configura a su **máxima resolución y máxima tasa de refresco** y se coloca a la derecha.
+- **Memoria de monitores**: cada monitor (identificado por su EDID: fabricante, modelo y nº de serie) recuerda su resolución, refresco, escala, rotación, VRR y su última posición X/Y; cada combinación de monitores recuerda su disposición exacta. Al conectar un monitor nuevo se configura a su **máxima resolución y máxima tasa de refresco** y se coloca a la derecha.
 
 - Lee los monitores con `hyprctl monitors all -j`.
 - Lienzo con los monitores a escala, arrastrables y con ajuste a los bordes.
@@ -51,7 +51,7 @@ Daemon mínimo (~0,5 MB, ~2 MB de RAM, sin interfaz) que se instala como servici
 Solo actúa cuando cambia el conjunto de monitores conectados (nunca pisa lo que estés probando en la app):
 
 1. Si esa combinación ya tiene disposición guardada, se restaura tal cual.
-2. Si no, cada monitor conocido recupera su configuración y cada monitor nuevo se pone a la máxima resolución y, dentro de ella, la máxima tasa de refresco. Los que no estaban se colocan a la derecha. El resultado se guarda.
+2. Si no, cada monitor conocido recupera su configuración y cada monitor nuevo se pone a la máxima resolución y, dentro de ella, la máxima tasa de refresco. Los que no estaban vuelven a su última posición X/Y si no se solapa con otro; si no, se colocan a la derecha. El resultado se guarda.
 3. Al confirmar cambios en la app, se guardan para esa combinación.
 
 La primera vez importa la configuración actual y la de `monitors.lua`, sin cambiar nada.

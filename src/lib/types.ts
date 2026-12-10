@@ -62,6 +62,7 @@ export interface KnownMonitor {
     transform: number;
     vrr: boolean;
   };
+  position: { x: number; y: number } | null;
   connected: boolean;
   profiles: number;
 }

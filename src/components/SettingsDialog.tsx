@@ -81,7 +81,9 @@ export function SettingsDialog({ onClose }: Props) {
                     <small>
                       {k.conf.width}×{k.conf.height} @ {Math.round(k.conf.refresh)} Hz · escala{" "}
                       {k.conf.scale}
-                      {k.conf.vrr ? " · VRR" : ""} · {k.profiles} disposición
+                      {k.conf.vrr ? " · VRR" : ""}
+                      {k.position ? ` · posición ${k.position.x}, ${k.position.y}` : ""} ·{" "}
+                      {k.profiles} disposición
                       {k.profiles === 1 ? "" : "es"}
                     </small>
                   </div>

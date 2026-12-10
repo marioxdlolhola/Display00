@@ -153,7 +153,9 @@ fn lua_blocks(src: &str) -> Vec<(String, String)> {
 }
 
 /// Lee las reglas de monitor de un `monitors.lua` (para importarlas la primera vez).
-pub fn parse_lua_rules(src: &str) -> Vec<(String, crate::profiles::MonitorConf)> {
+pub fn parse_lua_rules(
+    src: &str,
+) -> Vec<(String, crate::profiles::MonitorConf, Option<(i32, i32)>)> {
     fn field<'a>(block: &'a str, name: &str) -> Option<&'a str> {
         block.lines().find_map(|l| {
             let (k, v) = l.split_once('=')?;
@@ -168,6 +170,9 @@ pub fn parse_lua_rules(src: &str) -> Vec<(String, crate::profiles::MonitorConf)>
             }
             let (res, hz) = field(&block, "mode")?.split_once('@')?;
             let (w, h) = res.split_once('x')?;
+            let pos = field(&block, "position")
+                .and_then(|p| p.split_once('x'))
+                .and_then(|(x, y)| Some((x.parse().ok()?, y.parse().ok()?)));
             Some((
                 output,
                 crate::profiles::MonitorConf {
@@ -182,6 +187,7 @@ pub fn parse_lua_rules(src: &str) -> Vec<(String, crate::profiles::MonitorConf)>
                         .unwrap_or(0),
                     vrr: field(&block, "vrr").is_some_and(|v| v != "0" && v != "false"),
                 },
+                pos,
             ))
         })
         .collect()
