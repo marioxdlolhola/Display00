@@ -1,6 +1,6 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { fitView } from "../lib/keys";
-import { type Guide, type Rect, settle, snapMove } from "../lib/snap";
+import { type Rect, settle, snapMove } from "../lib/snap";
 import { isInternal, logicalSize, type Monitor } from "../lib/types";
 import { friendlyName } from "./MonitorPanel";
 
@@ -19,31 +19,157 @@ const SNAP_PX = 24;
 const PADDING = 48;
 const ROT = ["", "↻ 90°", "↻ 180°", "↻ 270°"];
 
-export function LayoutCanvas({ monitors, loaded, fitKey, onRetry, selected, onSelect, onMove }: Props) {
+const MIRROR_OFFSET = 14;
+const RESIZE_SETTLE_MS = 150;
+
+const place = (x: number, y: number) => `translate3d(${x}px, ${y}px, 0)`;
+
+/** Actualiza el texto de la posición sin pasar por React (conserva su nodo de texto). */
+const setLabel = (tile: HTMLElement | undefined, x: number, y: number) => {
+  const t = tile?.querySelector(".monitor-pos")?.firstChild;
+  if (t) t.nodeValue = `${x}, ${y}`;
+};
+
+interface View {
+  k: number;
+  ox: number;
+  oy: number;
+}
+
+interface DragState {
+  id: number;
+  dx: number;
+  dy: number;
+  moved: boolean;
+  rect: DOMRect;
+  others: Rect[];
+  size: { w: number; h: number };
+  pending: { cx: number; cy: number; ctrl: boolean } | null;
+  last: { x: number; y: number };
+  free: boolean;
+  raf: number;
+}
+
+interface TileProps {
+  m: Monitor;
+  source: Monitor | undefined;
+  tx: number;
+  ty: number;
+  w: number;
+  h: number;
+  selected: boolean;
+  dragging: boolean;
+  /** Espejo de la pantalla arrastrada: la sigue sin transición. */
+  following: boolean;
+  onSelect: (id: number) => void;
+  onDown: (e: React.PointerEvent<HTMLDivElement>, m: Monitor, source: Monitor | undefined) => void;
+  register: (id: number, el: HTMLDivElement | null) => void;
+}
+
+/** Una pantalla del lienzo. Memoizada: solo se repinta si cambia algo suyo. */
+const Tile = memo(function Tile({ m, source, tx, ty, w, h, selected, dragging, following, onSelect, onDown, register }: TileProps) {
+  return (
+    <div
+      ref={(el) => register(m.id, el)}
+      className={[
+        "monitor",
+        selected && "selected",
+        dragging && "dragging",
+        following && "following",
+        m.disabled && "disabled",
+        m.focused && "focused",
+        source && "mirror",
+        isInternal(m) && "internal",
+      ]
+        .filter(Boolean)
+        .join(" ")}
+      style={{ transform: place(tx, ty), width: w, height: h }}
+      tabIndex={0}
+      role="button"
+      aria-pressed={selected}
+      aria-label={`${friendlyName(m)}, ${m.name}${m.disabled ? ", desactivada" : ""}`}
+      onFocus={() => onSelect(m.id)}
+      onPointerDown={(e) => onDown(e, m, source)}
+    >
+      <div className="monitor-screen">
+        <span className="monitor-port">
+          {m.name}
+          {m.transform % 4 !== 0 && <i className="monitor-rot">{ROT[m.transform % 4]}</i>}
+        </span>
+        <span className="monitor-name">{friendlyName(m)}</span>
+        <span className="monitor-info">
+          {m.disabled ? (
+            <span>Desactivada</span>
+          ) : source ? (
+            <span>Duplica {friendlyName(source)}</span>
+          ) : (
+            <>
+              <span>
+                {m.width} × {m.height}
+              </span>
+              <span>{Math.round(m.refreshRate)} Hz</span>
+            </>
+          )}
+        </span>
+        <span className="monitor-pos">
+          {`${m.x}, ${m.y}`}
+        </span>
+      </div>
+    </div>
+  );
+});
+
+export const LayoutCanvas = memo(function LayoutCanvas({
+  monitors,
+  loaded,
+  fitKey,
+  onRetry,
+  selected,
+  onSelect,
+  onMove,
+}: Props) {
   const ref = useRef<HTMLDivElement>(null);
   const [box, setBox] = useState({ w: 800, h: 500 });
-  const drag = useRef<{ id: number; dx: number; dy: number; moved: boolean } | null>(null);
-  const [guides, setGuides] = useState<Guide[]>([]);
+  const drag = useRef<DragState | null>(null);
+  const [dragId, setDragId] = useState<number | null>(null);
   const [free, setFree] = useState(false); // Ctrl pulsado durante el arrastre
-  // Los deslizamientos se activan tras la primera medida real (el cuadro inicial es provisional).
+  // Los deslizamientos se activan tras la primera medida real (el cuadro inicial es provisional)
+  // y se suspenden mientras se redimensiona la ventana.
   const [ready, setReady] = useState(false);
+  const [resizing, setResizing] = useState(false);
+  const nodes = useRef(new Map<number, HTMLDivElement>());
+  const guideX = useRef<HTMLDivElement>(null);
+  const guideY = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
     const el = ref.current;
     if (!el) return;
     let raf = 0;
+    let timer = 0;
     let first = true;
+    let w = 0;
+    let h = 0;
     const ro = new ResizeObserver(([e]) => {
-      setBox({ w: e.contentRect.width, h: e.contentRect.height });
+      const nw = e.contentRect.width;
+      const nh = e.contentRect.height;
+      if (!first && Math.abs(nw - w) < 1 && Math.abs(nh - h) < 1) return;
+      w = nw;
+      h = nh;
+      setBox({ w: nw, h: nh });
       if (first) {
         first = false;
         raf = requestAnimationFrame(() => setReady(true));
+      } else {
+        setResizing(true);
+        clearTimeout(timer);
+        timer = window.setTimeout(() => setResizing(false), RESIZE_SETTLE_MS);
       }
     });
     ro.observe(el);
     return () => {
       ro.disconnect();
       cancelAnimationFrame(raf);
+      clearTimeout(timer);
     };
   }, []);
 
@@ -55,7 +181,7 @@ export function LayoutCanvas({ monitors, loaded, fitKey, onRetry, selected, onSe
     .join();
 
   // Encuadre: calcula escala y desplazamiento para que todo quepa en el lienzo.
-  const view = useMemo(() => {
+  const view: View = useMemo(() => {
     return fitView(
       monitors.map((m) => ({ x: m.x, y: m.y, ...logicalSize(m) })),
       box,
@@ -66,61 +192,178 @@ export function LayoutCanvas({ monitors, loaded, fitKey, onRetry, selected, onSe
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [box, sizeSig, fitKey]);
 
-  const rectOf = (m: Monitor, x = m.x, y = m.y): Rect => {
-    const { w, h } = logicalSize(m);
-    return { x, y, w, h };
-  };
-  // Referencias para el imán: todas las demás pantallas salvo los espejos.
-  const othersOf = (id: number) =>
-    monitors.filter((o) => o.id !== id && !o.mirror && !o.disabled).map((o) => rectOf(o));
+  // Los manejadores del arrastre (estables) leen siempre el último estado desde aquí.
+  const latest = useRef({ monitors, view, onMove });
+  latest.current = { monitors, view, onMove };
 
-  const endDrag = (ctrl: boolean) => {
+  // Al desmontar a mitad de arrastre: no dejar un frame pendiente.
+  useEffect(
+    () => () => {
+      const d = drag.current;
+      drag.current = null;
+      if (d) cancelAnimationFrame(d.raf);
+    },
+    [],
+  );
+
+  const register = useCallback((id: number, el: HTMLDivElement | null) => {
+    if (el) nodes.current.set(id, el);
+    else nodes.current.delete(id);
+  }, []);
+
+  /** Escribe la posición (en coordenadas de layout) de una pantalla y de sus espejos. */
+  const writePos = (id: number, x: number, y: number) => {
+    const { monitors: ms, view: v } = latest.current;
+    const me = ms.find((m) => m.id === id);
+    if (!me) return;
+    const n = nodes.current.get(id);
+    if (n) n.style.transform = place(v.ox + x * v.k, v.oy + y * v.k);
+    for (const o of ms) {
+      if (o.mirror !== me.name) continue;
+      const mn = nodes.current.get(o.id);
+      if (mn)
+        mn.style.transform = place(v.ox + x * v.k + MIRROR_OFFSET, v.oy + y * v.k + MIRROR_OFFSET);
+    }
+  };
+
+  /** Marca la tarjeta arrastrada y sus espejos (sin transición mientras siguen al puntero).
+   *  Directamente en el DOM para que valga desde el primer frame, sin esperar al commit. */
+  const markDrag = (id: number, on: boolean) => {
+    const { monitors: ms } = latest.current;
+    nodes.current.get(id)?.classList.toggle("dragging", on);
+    const me = ms.find((m) => m.id === id);
+    if (!me) return;
+    for (const o of ms) if (o.mirror === me.name) nodes.current.get(o.id)?.classList.toggle("following", on);
+  };
+
+  const showGuides = (gx: number | null, gy: number | null) => {
+    const { view: v } = latest.current;
+    const ex = guideX.current;
+    const ey = guideY.current;
+    if (ex) {
+      ex.style.display = gx === null ? "none" : "block";
+      if (gx !== null) ex.style.transform = `translate3d(${v.ox + gx * v.k}px, 0, 0)`;
+    }
+    if (ey) {
+      ey.style.display = gy === null ? "none" : "block";
+      if (gy !== null) ey.style.transform = `translate3d(0, ${v.oy + gy * v.k}px, 0)`;
+    }
+  };
+
+  const setFreeFlag = (d: DragState, f: boolean) => {
+    if (d.free === f) return;
+    d.free = f;
+    setFree(f);
+  };
+
+  /** Calcula (con imán) la posición del puntero pendiente y la aplica directamente al DOM. */
+  const step = (d: DragState) => {
+    const p = d.pending;
+    if (!p) return;
+    d.pending = null;
+    const { view: v } = latest.current;
+    const x = Math.round((p.cx - d.rect.left - v.ox) / v.k - d.dx);
+    const y = Math.round((p.cy - d.rect.top - v.oy) / v.k - d.dy);
+    setFreeFlag(d, p.ctrl);
+    let fx = x;
+    let fy = y;
+    let gx: number | null = null;
+    let gy: number | null = null;
+    if (!p.ctrl) {
+      const s = snapMove({ x, y, ...d.size }, d.others, SNAP_PX / v.k);
+      fx = s.x;
+      fy = s.y;
+      for (const g of s.guides) {
+        if (g.axis === "x") gx = g.at;
+        else gy = g.at;
+      }
+    }
+    showGuides(gx, gy);
+    d.last = { x: fx, y: fy };
+    writePos(d.id, fx, fy);
+    setLabel(nodes.current.get(d.id), fx, fy);
+  };
+
+  const finish = (e: React.PointerEvent, cancel: boolean) => {
     const d = drag.current;
     drag.current = null;
-    setGuides([]);
-    setFree(false);
-    // Un simple clic (sin arrastrar) no debe recolocar la pantalla.
-    if (!d || ctrl || !d.moved) return;
-    const me = monitors.find((m) => m.id === d.id);
+    if (!d) return;
+    cancelAnimationFrame(d.raf);
+    // Primero el último movimiento pendiente (puede volver a mostrar guías o el modo libre)…
+    if (!cancel && d.moved) step(d);
+    // …y después la limpieza.
+    showGuides(null, null);
+    setFreeFlag(d, false);
+    const { monitors: ms, onMove: move } = latest.current;
+    const me = ms.find((m) => m.id === d.id);
+    const node = nodes.current.get(d.id);
+    markDrag(d.id, false); // antes de colocar: así la tarjeta (y sus espejos) se deslizan a su sitio
+    setDragId(null);
     if (!me) return;
-    // Al soltar: nunca dejarla suelta ni encima de otra.
-    const p = settle(rectOf(me), othersOf(me.id));
-    if (p.x !== me.x || p.y !== me.y) onMove(me.id, p.x, p.y);
+    let final = { x: me.x, y: me.y };
+    if (!cancel && d.moved) {
+      // Al soltar: nunca dejarla suelta ni encima de otra (salvo movimiento libre con Ctrl).
+      final = e.ctrlKey ? d.last : settle({ x: d.last.x, y: d.last.y, ...d.size }, d.others);
+    }
+    // El DOM debe quedar igual que lo que React pintará tras el commit.
+    writePos(me.id, final.x, final.y);
+    setLabel(node, final.x, final.y);
+    if (final.x !== me.x || final.y !== me.y) move(me.id, final.x, final.y);
   };
 
-  const toLayout = (e: React.PointerEvent) => {
-    const r = ref.current!.getBoundingClientRect();
-    return {
-      x: (e.clientX - r.left - view.ox) / view.k,
-      y: (e.clientY - r.top - view.oy) / view.k,
-    };
-  };
+  const onDown = useCallback(
+    (e: React.PointerEvent<HTMLDivElement>, m: Monitor, source: Monitor | undefined) => {
+      const canvas = e.currentTarget.parentElement!;
+      canvas.setPointerCapture(e.pointerId);
+      onSelect(m.id);
+      if (e.button !== 0 || source || m.disabled) return; // espejos y desactivadas no se arrastran
+      const { monitors: ms, view: v } = latest.current;
+      const rect = canvas.getBoundingClientRect();
+      drag.current = {
+        id: m.id,
+        dx: (e.clientX - rect.left - v.ox) / v.k - m.x,
+        dy: (e.clientY - rect.top - v.oy) / v.k - m.y,
+        moved: false,
+        rect,
+        // Referencias para el imán: todas las demás pantallas salvo los espejos.
+        others: ms
+          .filter((o) => o.id !== m.id && !o.mirror && !o.disabled)
+          .map((o) => ({ x: o.x, y: o.y, ...logicalSize(o) })),
+        size: logicalSize(m),
+        pending: null,
+        last: { x: m.x, y: m.y },
+        free: false,
+        raf: 0,
+      };
+    },
+    [onSelect],
+  );
 
   return (
     <div
       ref={ref}
-      className={ready ? "canvas animate" : "canvas"}
+      className={ready && !resizing ? "canvas animate" : "canvas"}
       onPointerMove={(e) => {
-        if (!drag.current) return;
-        const p = toLayout(e);
-        const { id, dx, dy } = drag.current;
-        drag.current.moved = true;
-        const me = monitors.find((m) => m.id === id);
-        if (!me) return;
-        const x = Math.round(p.x - dx);
-        const y = Math.round(p.y - dy);
-        setFree(e.ctrlKey);
-        if (e.ctrlKey) {
-          setGuides([]);
-          onMove(id, x, y);
-          return;
+        const d = drag.current;
+        if (!d) return;
+        if (!d.moved) {
+          d.moved = true;
+          markDrag(d.id, true);
+          setDragId(d.id);
         }
-        const s = snapMove(rectOf(me, x, y), othersOf(id), SNAP_PX / view.k);
-        setGuides(s.guides);
-        onMove(id, s.x, s.y);
+        d.pending = { cx: e.clientX, cy: e.clientY, ctrl: e.ctrlKey };
+        if (!d.raf) {
+          d.raf = requestAnimationFrame(() => {
+            d.raf = 0;
+            step(d);
+          });
+        }
       }}
-      onPointerUp={(e) => endDrag(e.ctrlKey)}
-      onPointerCancel={() => endDrag(true)}
+      onPointerUp={(e) => finish(e, false)}
+      onPointerCancel={(e) => finish(e, true)}
+      // Captura perdida sin pointerup (p. ej. la ventana pierde el puntero): soltar donde está.
+      // Tras un pointerup normal también llega, pero el arrastre ya está cerrado (no hace nada).
+      onLostPointerCapture={(e) => finish(e, false)}
     >
       <div className="canvas-grid" />
       {monitors.length === 0 ? (
@@ -148,81 +391,32 @@ export function LayoutCanvas({ monitors, loaded, fitKey, onRetry, selected, onSe
           )}
         </p>
       )}
-      {guides.map((g, i) => (
-        <div
-          key={i}
-          className={`guide guide-${g.axis}`}
-          style={
-            g.axis === "x" ? { left: view.ox + g.at * view.k } : { top: view.oy + g.at * view.k }
-          }
-        />
-      ))}
+      <div ref={guideX} className="guide guide-x" />
+      <div ref={guideY} className="guide guide-y" />
       {monitors.map((m) => {
         // Un espejo se dibuja sobre su origen, desplazado, y no se puede arrastrar.
         const source = m.mirror ? monitors.find((o) => o.name === m.mirror) : undefined;
         const base = source ?? m;
         const { w, h } = logicalSize(base);
-        const offset = source ? 14 : 0;
+        const offset = source ? MIRROR_OFFSET : 0;
         return (
-          <div
+          <Tile
             key={m.id}
-            className={[
-              "monitor",
-              m.id === selected && "selected",
-              drag.current?.id === m.id && "dragging",
-              m.disabled && "disabled",
-              m.focused && "focused",
-              source && "mirror",
-              isInternal(m) && "internal",
-            ]
-              .filter(Boolean)
-              .join(" ")}
-            style={{
-              left: view.ox + base.x * view.k + offset,
-              top: view.oy + base.y * view.k + offset,
-              width: w * view.k,
-              height: h * view.k,
-            }}
-            tabIndex={0}
-            role="button"
-            aria-pressed={m.id === selected}
-            aria-label={`${friendlyName(m)}, ${m.name}${m.disabled ? ", desactivada" : ""}`}
-            onFocus={() => onSelect(m.id)}
-            onPointerDown={(e) => {
-              e.currentTarget.parentElement!.setPointerCapture(e.pointerId);
-              onSelect(m.id);
-              if (e.button !== 0 || source || m.disabled) return; // espejos y desactivadas no se arrastran
-              const p = toLayout(e);
-              drag.current = { id: m.id, dx: p.x - m.x, dy: p.y - m.y, moved: false };
-            }}
-          >
-            <div className="monitor-screen">
-              <span className="monitor-port">
-                {m.name}
-                {m.transform % 4 !== 0 && <i className="monitor-rot">{ROT[m.transform % 4]}</i>}
-              </span>
-              <span className="monitor-name">{friendlyName(m)}</span>
-              <span className="monitor-info">
-                {m.disabled ? (
-                  <span>Desactivada</span>
-                ) : source ? (
-                  <span>Duplica {friendlyName(source)}</span>
-                ) : (
-                  <>
-                    <span>
-                      {m.width} × {m.height}
-                    </span>
-                    <span>{Math.round(m.refreshRate)} Hz</span>
-                  </>
-                )}
-              </span>
-              <span className="monitor-pos">
-                {m.x}, {m.y}
-              </span>
-            </div>
-          </div>
+            m={m}
+            source={source}
+            tx={view.ox + base.x * view.k + offset}
+            ty={view.oy + base.y * view.k + offset}
+            w={w * view.k}
+            h={h * view.k}
+            selected={m.id === selected}
+            dragging={m.id === dragId}
+            following={!!source && source.id === dragId}
+            onSelect={onSelect}
+            onDown={onDown}
+            register={register}
+          />
         );
       })}
     </div>
   );
-}
+});

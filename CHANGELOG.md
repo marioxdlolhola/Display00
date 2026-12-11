@@ -3,6 +3,20 @@
 Todos los cambios relevantes de Display00 se documentan en este archivo.
 El formato sigue [Keep a Changelog](https://keepachangelog.com/es-ES/1.1.0/).
 
+## [0.5.0] - 2026-12-11
+
+### Correcciones
+
+- Cambiar de tema ya no cierra la aplicación (el fundido de la 0.4.9 hacía fallar a WebKitGTK; ahora es una transición de colores normal).
+- Al soltar una pantalla ya no se quedan visibles las guías de alineación ni el aviso de "Movimiento libre".
+- La pantalla duplicada sigue a su origen sin retraso al arrastrar.
+
+### Mejoras
+
+- Arrastrar pantallas es mucho más fluido: solo se mueve la pantalla arrastrada, una vez por fotograma, y los cambios se guardan al soltar (los valores X/Y del panel se actualizan al soltar).
+- Las animaciones de las pantallas ya no recalculan la página y se pausan al redimensionar la ventana.
+- Menos trabajo en segundo plano: la interfaz solo se redibuja cuando algo cambia de verdad.
+
 ## [0.4.9] - 2026-12-11
 
 ### Correcciones

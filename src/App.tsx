@@ -57,6 +57,9 @@ const editable = (m: Monitor) =>
 const pickEditable = ({ width, height, refreshRate, x, y, scale, transform, disabled, vrr, mirror }: Monitor) =>
   ({ width, height, refreshRate, x, y, scale, transform, disabled, vrr, mirror });
 
+/** Igualdad estructural de las listas de monitores (los campos son planos). */
+const sameMonitors = (a: Monitor[], b: Monitor[]) => JSON.stringify(a) === JSON.stringify(b);
+
 /** Incorpora el estado real de Hyprland sin perder lo que el usuario está editando:
  *  los monitores modificados (y no aplicados) conservan los valores del usuario. */
 function merge(current: Monitor[], original: Monitor[], next: Monitor[]): Monitor[] {
@@ -130,10 +133,10 @@ export default function App() {
     [flash],
   );
 
-  const resetHistory = () => {
+  const resetHistory = useCallback(() => {
     history.current = { stack: [], last: 0 };
     setCanUndo(false);
-  };
+  }, []);
 
   const load = useCallback(async () => {
     try {
@@ -152,7 +155,7 @@ export default function App() {
     } finally {
       setLoaded(true);
     }
-  }, []);
+  }, [resetHistory]);
 
   useEffect(() => {
     load();
@@ -162,6 +165,8 @@ export default function App() {
   useEffect(() => {
     const un = listen<Monitor[]>("monitors-changed", (e) => {
       const next = e.payload;
+      // Sin cambios reales (p. ej. el primer aviso tras el arranque): no re-renderizar.
+      if (!hyprDown.current && sameMonitors(originalRef.current, next)) return;
       // Capturar el estado anterior ANTES: el actualizador de setMonitors se ejecuta más
       // tarde, cuando originalRef ya apunta a `next`.
       const prev = originalRef.current;
@@ -212,13 +217,16 @@ export default function App() {
     return () => clearTimeout(t);
   }, [toast]);
 
+  const current = useMemo(() => monitors.find((m) => m.id === selected) ?? null, [monitors, selected]);
+  const currentOriginal = useMemo(() => original.find((o) => o.id === selected), [original, selected]);
+
   const dirty = useMemo(() => {
     if (monitors.length !== original.length) return false;
     return monitors.some((m, i) => editable(m) !== editable(original[i]));
   }, [monitors, original]);
 
   /** Guarda una instantánea para deshacer; los cambios seguidos (arrastre, teclas) se agrupan. */
-  const checkpoint = () => {
+  const checkpoint = useCallback(() => {
     const h = history.current;
     const now = Date.now();
     if (now - h.last > 700) {
@@ -227,7 +235,7 @@ export default function App() {
       setCanUndo(true);
     }
     h.last = now;
-  };
+  }, []);
 
   const undo = () => {
     const prev = history.current.stack.pop();
@@ -249,7 +257,7 @@ export default function App() {
     setFitKey((k) => k + 1);
   };
 
-  const update = (id: number, patch: Partial<Monitor>) => {
+  const update = useCallback((id: number, patch: Partial<Monitor>) => {
     checkpoint();
     setMonitors((ms) => {
       const target = ms.find((m) => m.id === id);
@@ -260,7 +268,14 @@ export default function App() {
         return m;
       });
     });
-  };
+  }, [checkpoint]);
+
+  const onMove = useCallback((id: number, x: number, y: number) => update(id, { x, y }), [update]);
+  const selectedId = current?.id;
+  const onPanelChange = useCallback(
+    (p: Partial<Monitor>) => selectedId !== undefined && update(selectedId, p),
+    [update, selectedId],
+  );
 
   const organize = () => {
     const placed = arrange(
@@ -433,7 +448,6 @@ export default function App() {
 
   useEffect(() => () => clearTimeout(nudgeTimer.current), []);
 
-  const current = monitors.find((m) => m.id === selected) ?? null;
 
   const noHyprland = sysInfo?.hyprlandRunning === false || (!!error && isNoHyprland(error));
   hyprDown.current = noHyprland;
@@ -574,15 +588,15 @@ export default function App() {
           onRetry={load}
           selected={selected}
           onSelect={setSelected}
-          onMove={(id, x, y) => update(id, { x, y })}
+          onMove={onMove}
         />
         {current && (
           <MonitorPanel
             key={current.id}
             monitor={current}
-            original={original.find((o) => o.id === current.id)}
+            original={currentOriginal}
             monitors={monitors}
-            onChange={(p) => update(current.id, p)}
+            onChange={onPanelChange}
           />
         )}
       </main>

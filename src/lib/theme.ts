@@ -1,6 +1,6 @@
 /** Tema de la interfaz: "system" sigue al tema del escritorio (GTK). */
 import { useEffect, useRef, useState } from "react";
-import { runWithTransition } from "./motion.ts";
+import { fadeThemeChange } from "./motion.ts";
 import { COLOR_TOKENS, DEFAULT_DARK, DEFAULT_LIGHT, getTheme, type ThemeDef } from "./themes.ts";
 
 export type ThemeChoice = "system" | string;
@@ -31,21 +31,18 @@ export function resolveTheme(choice: ThemeChoice, prefersDark: boolean): ThemeDe
   return def ?? (getTheme(prefersDark ? DEFAULT_DARK : DEFAULT_LIGHT) as ThemeDef);
 }
 
-/** Último tema pedido; evita un segundo fundido cuando varias instancias de useTheme
+/** Último tema pintado; evita repetir el fundido cuando varias instancias de useTheme
  *  (barra superior y Ajustes) aplican el mismo cambio, o en el doble efecto de StrictMode. */
-let requested: ThemeChoice | undefined;
+let applied: ThemeChoice | undefined;
 
 /** Aplica el tema al documento (también se llama antes del primer render). */
 export function applyTheme(choice: ThemeChoice, animate = false) {
   if (!animate) paintTheme(choice);
-  else if (choice !== requested) {
-    requested = choice;
-    runWithTransition(() => paintTheme(choice));
-  }
+  else if (choice !== applied) fadeThemeChange(() => paintTheme(choice));
 }
 
 function paintTheme(choice: ThemeChoice) {
-  requested = choice;
+  applied = choice;
   const def = resolveTheme(choice, media().matches);
   const root = document.documentElement;
   root.dataset.theme = def.id;

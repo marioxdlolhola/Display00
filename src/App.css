@@ -155,12 +155,13 @@ button.icon:hover:not(:disabled) { color: var(--text); background: var(--hover);
 /* --------------------------------------------------------------- Lienzo */
 .canvas {
   position: relative; flex: 1; overflow: hidden; user-select: none;
+  contain: layout paint;
   background:
     radial-gradient(ellipse 60% 50% at 50% 50%, var(--canvas-glow), transparent 70%),
     var(--bg-canvas);
 }
 .canvas-grid {
-  position: absolute; inset: 0; pointer-events: none;
+  position: absolute; inset: 0; pointer-events: none; contain: strict;
   background-image:
     linear-gradient(var(--grid) 1px, transparent 1px),
     linear-gradient(90deg, var(--grid) 1px, transparent 1px);
@@ -183,33 +184,36 @@ button.icon:hover:not(:disabled) { color: var(--text); background: var(--hover);
   --bezel: 5px;
   --chin: 5px;
   --bezel-c: color-mix(in srgb, var(--monitor-border) 60%, var(--surface-3));
-  position: absolute; padding: var(--bezel) var(--bezel) var(--chin);
+  --tile-shadow: 0 3px 8px rgba(0, 0, 0, .3);
+  /* Posición por transform (ver LayoutCanvas): mover una tarjeta no provoca layout. */
+  position: absolute; left: 0; top: 0; box-sizing: border-box;
+  contain: layout paint;
+  padding: var(--bezel) var(--bezel) var(--chin);
   border-radius: var(--r-lg);
   background: var(--bezel-c);
-  box-shadow: var(--shadow-md), inset 0 1px 0 var(--monitor-gloss);
+  box-shadow: var(--tile-shadow), inset 0 1px 0 var(--monitor-gloss);
   cursor: grab;
   transition: background var(--t) var(--ease), box-shadow var(--t) var(--ease), opacity var(--t) var(--ease);
 }
 /* Deslizamiento al recolocar (no al arrastrar ni en el primer encuadre: ver LayoutCanvas). */
-.canvas.animate .monitor:not(.dragging) {
+.canvas.animate .monitor:not(.dragging):not(.following) {
   transition:
-    left var(--t-slow) var(--ease-out), top var(--t-slow) var(--ease-out),
-    width var(--t-slow) var(--ease-out), height var(--t-slow) var(--ease-out),
+    transform var(--t-slow) var(--ease-out),
     background var(--t) var(--ease), box-shadow var(--t) var(--ease), opacity var(--t) var(--ease);
 }
 .monitor.internal { --chin: 9px; }
 .monitor:hover { --bezel-c: color-mix(in srgb, var(--muted) 45%, var(--surface-3)); }
 .monitor:active { cursor: grabbing; }
-.monitor:focus-visible { outline: none; box-shadow: 0 0 0 4px var(--accent-ring), var(--shadow-md); }
+.monitor:focus-visible { outline: none; box-shadow: 0 0 0 4px var(--accent-ring), var(--tile-shadow); }
 .monitor.selected {
-  box-shadow: 0 0 0 2px var(--accent), 0 0 0 6px var(--accent-ring), var(--shadow-md);
+  box-shadow: 0 0 0 2px var(--accent), 0 0 0 6px var(--accent-ring), var(--tile-shadow);
 }
-.monitor.dragging { z-index: 4; transition: none; box-shadow: 0 0 0 2px var(--accent), 0 0 0 6px var(--accent-ring), var(--shadow-lg); }
+.monitor.dragging { z-index: 4; transition: none; will-change: transform; box-shadow: 0 0 0 2px var(--accent), 0 0 0 6px var(--accent-ring), var(--shadow-lg); }
 .monitor.disabled { opacity: .55; background: transparent; box-shadow: none; outline: 1.5px dashed var(--monitor-border); outline-offset: -1.5px; }
 .monitor.disabled.selected { outline-color: var(--accent); box-shadow: 0 0 0 4px var(--accent-ring); }
 .monitor.mirror {
   cursor: pointer; z-index: 2; opacity: .85; background: var(--mirror-bg);
-  outline: 1.5px dashed var(--muted); outline-offset: -1.5px; backdrop-filter: blur(3px);
+  outline: 1.5px dashed var(--muted); outline-offset: -1.5px;
 }
 
 .monitor-screen {
@@ -454,21 +458,17 @@ fieldset.plain:disabled { opacity: .45; }
 @keyframes fade { from { opacity: 0; } }
 @keyframes pop { from { opacity: 0; transform: translateY(8px) scale(.98); } }
 
-/* Cambio de tema: fundido (View Transitions, si el motor las tiene; ver src/lib/motion.ts). */
-::view-transition-old(root), ::view-transition-new(root) { animation-duration: .25s; }
-
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after { animation: none !important; transition: none !important; }
-  ::view-transition-group(*), ::view-transition-old(*), ::view-transition-new(*) { animation: none !important; }
 }
 
 /* ------------------------------------------------ Imán: guías de enganche */
 .guide {
-  position: absolute; pointer-events: none; z-index: 3; background: var(--accent); opacity: .8;
-  animation: fade var(--t-fast) var(--ease-out);
+  position: absolute; left: 0; top: 0; pointer-events: none; z-index: 3; background: var(--accent); opacity: .8;
+  display: none; /* LayoutCanvas las muestra/mueve por transform durante el arrastre */
 }
-.guide-x { top: 0; bottom: 0; width: 1px; }
-.guide-y { left: 0; right: 0; height: 1px; }
+.guide-x { height: 100%; width: 1px; }
+.guide-y { width: 100%; height: 1px; }
 .canvas-hint kbd {
   font: 10.5px var(--font-mono); padding: 1px 5px; border-radius: var(--r-xs);
   border: 1px solid var(--border-strong); border-bottom-width: 2px;

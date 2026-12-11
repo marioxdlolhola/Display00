@@ -14,7 +14,7 @@
   display: flex; flex-direction: column; gap: 0; padding: 0; text-align: left; overflow: hidden;
   background: var(--surface-2); border: 1px solid var(--border); border-radius: var(--r-lg);
   color: var(--text); cursor: pointer;
-  transition: transform var(--t) var(--ease), border-color var(--t), box-shadow var(--t);
+  transition: transform var(--t) var(--ease), border-color var(--t);
 }
 .tp-card:hover { transform: translateY(-2px); border-color: var(--border-strong); box-shadow: 0 6px 18px rgba(0, 0, 0, .18); }
 .tp-card.selected { border-color: var(--accent); box-shadow: 0 0 0 1px var(--accent); }

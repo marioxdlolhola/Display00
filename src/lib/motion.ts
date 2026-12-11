@@ -1,6 +1,4 @@
-/** Utilidades de movimiento: respeta `prefers-reduced-motion` y usa View Transitions si existen. */
-
-type TransitionDoc = { startViewTransition?: (cb: () => void) => unknown };
+/** Utilidades de movimiento: respeta `prefers-reduced-motion`. */
 
 export function prefersReducedMotion(): boolean {
   try {
@@ -12,26 +10,43 @@ export function prefersReducedMotion(): boolean {
   }
 }
 
-/** Ejecuta `update` exactamente una vez; con fundido entre estados cuando el motor lo soporta. */
-export function runWithTransition(
+type ClassRoot = { classList: { add(c: string): void; remove(c: string): void } };
+
+/** Temporizador pendiente de quitar la clase `theme-fade`. */
+let pending: unknown;
+
+/**
+ * Ejecuta `update` una sola vez, de forma síncrona. Mientras dura el cambio añade la clase
+ * `theme-fade` a la raíz para que CSS funda los colores (sin View Transitions: abortan WebKitGTK).
+ */
+export function fadeThemeChange(
   update: () => void,
-  opts: { reduced?: boolean; doc?: TransitionDoc } = {},
+  opts: {
+    reduced?: boolean;
+    root?: ClassRoot;
+    duration?: number;
+    schedule?: (fn: () => void, ms: number) => unknown;
+    cancel?: (handle: unknown) => void;
+  } = {},
 ): void {
-  const doc = "doc" in opts ? opts.doc : (globalThis as { document?: TransitionDoc }).document;
+  const root =
+    opts.root ?? (globalThis as { document?: { documentElement?: ClassRoot } }).document?.documentElement;
   const reduced = opts.reduced ?? prefersReducedMotion();
-  if (reduced || !doc || typeof doc.startViewTransition !== "function") {
+  if (reduced || !root) {
     update();
     return;
   }
-  let ran = false;
-  const once = () => {
-    if (ran) return;
-    ran = true;
-    update();
-  };
+  const schedule = opts.schedule ?? ((fn, ms) => setTimeout(fn, ms));
+  const cancel = opts.cancel ?? ((h) => clearTimeout(h as ReturnType<typeof setTimeout>));
+  if (pending !== undefined) cancel(pending);
+  pending = undefined;
+  root.classList.add("theme-fade");
   try {
-    doc.startViewTransition(once);
-  } catch {
-    once();
+    update();
+  } finally {
+    pending = schedule(() => {
+      root.classList.remove("theme-fade");
+      pending = undefined;
+    }, opts.duration ?? 300);
   }
 }

@@ -91,3 +91,27 @@
   --shadow-md: 0 6px 18px rgba(0, 0, 0, .35);
   --shadow-lg: 0 24px 60px rgba(0, 0, 0, .55);
 }
+
+/* Fundido de color al cambiar de tema (sustituye a View Transitions, que abortan WebKitGTK). */
+html.theme-fade,
+html.theme-fade *,
+html.theme-fade *::before,
+html.theme-fade *::after {
+  transition:
+    background-color .25s var(--ease),
+    color .25s var(--ease),
+    border-color .25s var(--ease),
+    fill .25s var(--ease),
+    stroke .25s var(--ease),
+    outline-color .25s var(--ease),
+    box-shadow .25s var(--ease) !important;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  html.theme-fade,
+  html.theme-fade *,
+  html.theme-fade *::before,
+  html.theme-fade *::after {
+    transition: none !important;
+  }
+}

@@ -1,4 +1,4 @@
-import { type ReactNode, useEffect, useState } from "react";
+import { memo, type ReactNode, useEffect, useState } from "react";
 import { isValidScale, nearestValidScale, parseCoord, validScales } from "../lib/layout";
 import { isInternal, logicalSize, type Monitor } from "../lib/types";
 import { LidCard } from "./LidCard";
@@ -176,7 +176,7 @@ function DisplayMode({ m, orig, monitors, onChange }: { m: Monitor; orig?: Monit
   );
 }
 
-export function MonitorPanel({ monitor: m, original: o, monitors, onChange }: Props) {
+export const MonitorPanel = memo(function MonitorPanel({ monitor: m, original: o, monitors, onChange }: Props) {
   // Desactivar la última pantalla activa dejaría el sistema sin imagen.
   const lastActive = !m.disabled && !monitors.some((x) => x.id !== m.id && !x.disabled);
   const modes = parseModes(m.availableModes);
@@ -345,4 +345,4 @@ export function MonitorPanel({ monitor: m, original: o, monitors, onChange }: Pr
       </details>
     </aside>
   );
-}
+});
