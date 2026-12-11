@@ -172,6 +172,11 @@ export const THEMES: readonly ThemeDef[] = [
       { "track": "#3a3a3a", "monitor-border": "#404040" }),
   },
   { id: "medianoche", name: "Medianoche", description: "El oscuro de siempre, sobrio y azulado.", category: "clasicos", scheme: "dark", tokens: MEDIANOCHE },
+  {
+    id: "vision", name: "Vision", description: "Azul noche con violeta y cian, estilo Vision UI.", category: "clasicos", scheme: "dark", decor: "vision",
+    tokens: build("dark", P("#060b26", "#030617", "#0b1437", "#111c44", "#1a2557", "#1b2a5e", "#2d3b7a",
+      "#ffffff", "#cbd5e0", "#a0aec0", "#7551ff", "#8f73ff", "#ffffff", "#01b574", "#ffb547", "#f0504f", "#7551ff", "#21d4fd")),
+  },
   { id: "claro", name: "Claro", description: "Limpio y luminoso para el día.", category: "clasicos", scheme: "light", tokens: CLARO },
   {
     id: "sakura", name: "Sakura", description: "Pétalos pastel y acentos rosados.", category: "anime", scheme: "light", decor: "sakura",

@@ -3,6 +3,16 @@
 Todos los cambios relevantes de Display00 se documentan en este archivo.
 El formato sigue [Keep a Changelog](https://keepachangelog.com/es-ES/1.1.0/).
 
+## [0.5.1] - 2026-12-11
+
+### Mejoras
+
+- Nuevo estilo de interfaz "Vision", inspirado en Vision UI: tarjetas de cristal con degradados, bordes luminosos y barra superior y panel flotantes. Está activado por defecto.
+- La tipografía Plus Jakarta Sans se incluye en la aplicación, así que no necesita conexión ni instalación aparte.
+- Puedes volver al aspecto anterior en Ajustes → Apariencia → Estilo de interfaz ("Clásico").
+- Nuevo tema "Vision" (azul noche con violeta y cian). El resto de temas conservan sus colores.
+- La decoración Mecha se adapta al nuevo diseño.
+
 ## [0.5.0] - 2026-12-11
 
 ### Correcciones

@@ -11,6 +11,7 @@ import { WhatsNew } from "./WhatsNew";
 import type { ChangelogEntry } from "../lib/changelog";
 import { useDialog } from "../lib/useDialog";
 import { useTheme } from "../lib/theme";
+import { UI_STYLES, useUiStyle } from "../lib/uiStyle";
 import {
   SECTION_STORAGE_KEY,
   SETTINGS_SECTIONS,
@@ -224,6 +225,7 @@ function UpdatesSection({ update, onUpdate, autoUpdate, onAutoUpdate, onToast }:
 
 export function SettingsDialog({ onClose, autoOn, onRequestAuto, onRestore, changelog, initialSection, ...upd }: Props) {
   const [theme, setTheme] = useTheme();
+  const [uiStyle, setUiStyle] = useUiStyle();
   const [known, setKnown] = useState<KnownMonitor[]>([]);
   const [sys, setSys] = useState<SystemInfo | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -339,7 +341,36 @@ export function SettingsDialog({ onClose, autoOn, onRequestAuto, onRestore, chan
               <p>{active.description}</p>
             </header>
 
-            {section === "apariencia" && <ThemeGallery value={theme} onChange={setTheme} />}
+            {section === "apariencia" && (
+              <>
+                <section className="dlg-section">
+                  <div className="dlg-section-head">
+                    <h3>Estilo de interfaz</h3>
+                  </div>
+                  <div
+                    className="segmented"
+                    role="radiogroup"
+                    aria-label="Estilo de interfaz"
+                    style={{ "--seg-n": UI_STYLES.length, "--seg-i": UI_STYLES.findIndex((s) => s.id === uiStyle) } as React.CSSProperties}
+                  >
+                    {UI_STYLES.map((s) => (
+                      <button
+                        key={s.id}
+                        type="button"
+                        role="radio"
+                        aria-checked={uiStyle === s.id}
+                        className={uiStyle === s.id ? "active" : ""}
+                        title={s.description}
+                        onClick={() => setUiStyle(s.id)}
+                      >
+                        {s.name}
+                      </button>
+                    ))}
+                  </div>
+                </section>
+                <ThemeGallery value={theme} onChange={setTheme} />
+              </>
+            )}
 
             {section === "pantallas" && (
               <>

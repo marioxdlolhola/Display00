@@ -1,12 +1,16 @@
 import React from "react";
 import ReactDOM from "react-dom/client";
 import App from "./App";
+import "@fontsource-variable/plus-jakarta-sans";
 import { applyTheme, storedTheme } from "./lib/theme";
+import { applyUiStyle, storedUiStyle } from "./lib/uiStyle";
 import "./styles/theme.css";
 import "./styles/themes.css";
+import "./styles/vision.css";
 
 // Antes del primer render, para que no haya un destello del otro tema.
 applyTheme(storedTheme());
+applyUiStyle(storedUiStyle());
 
 ReactDOM.createRoot(document.getElementById("root") as HTMLElement).render(
   <React.StrictMode>

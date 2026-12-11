@@ -162,3 +162,20 @@ check(resolveTheme("system", false).id === DEFAULT_LIGHT, "system + claro -> cla
 check(resolveTheme("no-existe" as never, true).id === DEFAULT_DARK, "desconocido + oscuro -> por defecto oscuro");
 check(resolveTheme("no-existe" as never, false).id === DEFAULT_LIGHT, "desconocido + claro -> por defecto claro");
 for (const t of THEMES) check(resolveTheme(t.id, !(t.scheme === "dark")).id === t.id, `${t.id}: resolveTheme lo respeta`);
+
+// Tema "vision" y reglas CSS de decoración
+const vision = getTheme("vision");
+check(vision !== undefined, "tema vision existe");
+check(vision?.scheme === "dark", "vision es oscuro");
+check(vision?.decor === "vision", "vision tiene decor vision");
+check(vision?.category === "clasicos", "vision es de categoría clasicos");
+check(vision?.name === "Vision", "vision se llama Vision");
+check(DEFAULT_DARK === "grafito" && DEFAULT_LIGHT === "claro", "por defecto siguen siendo grafito/claro tras añadir vision");
+{
+  const { readFileSync } = await import("node:fs");
+  const css = readFileSync(new URL("../styles/themes.css", import.meta.url), "utf8");
+  for (const t of THEMES) {
+    if (!t.decor) continue;
+    check(css.includes(`[data-decor="${t.decor}"]`), `${t.id}: existe regla [data-decor="${t.decor}"] en themes.css`);
+  }
+}

@@ -1,0 +1,253 @@
+@import "./vision-dialogs.css";
+/* ===========================================================================
+   Display00 · estilo "Vision" (inspirado en Vision UI Dashboard, solo CSS).
+   Todo va bajo [data-ui="vision"]: quitando el atributo vuelve el aspecto clásico.
+   Solo tokens del tema + color-mix(); sin desenfoques grandes (WebKitGTK).
+   =========================================================================== */
+
+[data-ui="vision"] {
+  --font: "Plus Jakarta Sans Variable", "Plus Jakarta Sans", "Inter", system-ui, sans-serif;
+  --gap: 14px;
+  --glass: linear-gradient(127deg,
+    color-mix(in srgb, var(--surface) 94%, transparent) 19%,
+    color-mix(in srgb, var(--surface-2) 58%, transparent) 77%);
+  --glass-solid: color-mix(in srgb, var(--surface) 90%, var(--bg-canvas));
+  --sep: linear-gradient(90deg, transparent 0%, color-mix(in srgb, var(--text) 25%, transparent) 47%, color-mix(in srgb, var(--text) 5%, transparent) 94%);
+  --edge: radial-gradient(ellipse 120% 100% at 0% 0%,
+    color-mix(in srgb, var(--text) 38%, transparent) 0%,
+    color-mix(in srgb, var(--accent) 38%, transparent) 40%,
+    color-mix(in srgb, var(--text) 6%, transparent) 100%);
+  --input-bg: color-mix(in srgb, var(--surface) 55%, var(--bg-canvas));
+  --input-bd: color-mix(in srgb, var(--text) 18%, transparent);
+  --r-card: 20px;
+  /* Brillo del marco luminoso: blanco en oscuros; en claros, el texto oscuro mancharía la esquina. */
+  --hi: var(--text);
+}
+[data-ui="vision"][data-scheme="light"] { --hi: color-mix(in srgb, var(--accent) 25%, var(--surface)); }
+/* Temas cuya identidad es la tipografía monoespaciada (themes.css va antes que este archivo). */
+[data-ui="vision"]:is([data-theme="pixel"], [data-theme="terminal"]) { --font: var(--font-mono); }
+
+/* ------------------------------------------------------------------ Base */
+[data-ui="vision"] body { font-weight: 500; }
+[data-ui="vision"]:not([data-decor]) body {
+  background:
+    radial-gradient(ellipse at 15% 0%, color-mix(in srgb, var(--accent) 16%, transparent), transparent 55%),
+    radial-gradient(ellipse at 100% 100%, color-mix(in srgb, var(--brand-2) 12%, transparent), transparent 50%),
+    var(--bg-canvas);
+  background-attachment: fixed;
+}
+[data-ui="vision"] h1, [data-ui="vision"] h2, [data-ui="vision"] h3 { font-weight: 700; letter-spacing: -.005em; }
+
+/* ------------------------------------------------------------ Controles */
+/* Botón genérico con :where() (especificidad de `button`): así no pisa a los botones con clase
+   propia (.settings-tab, .dlg-close, .tq-item, .tabs button, button.opt...), que van antes. */
+:where([data-ui="vision"]) button { border-radius: 12px; }
+[data-ui="vision"] select,
+[data-ui="vision"] input {
+  height: 36px; padding-block: 0; line-height: 34px; /* WebKitGTK: altura fija, sin relleno vertical */
+  background: var(--input-bg); border-color: var(--input-bd); box-shadow: none; border-radius: 14px;
+}
+[data-ui="vision"] select:hover:not(:disabled),
+[data-ui="vision"] input:hover:not(:disabled) { border-color: color-mix(in srgb, var(--text) 32%, transparent); }
+[data-ui="vision"] select:focus-visible,
+[data-ui="vision"] input:focus-visible,
+[data-ui="vision"] button:focus-visible { border-color: var(--accent); box-shadow: 0 0 0 3px var(--accent-ring); }
+:where([data-ui="vision"]) button { font-weight: 600; box-shadow: none; background: color-mix(in srgb, var(--text) 6%, var(--surface)); }
+:where([data-ui="vision"]) button:hover:not(:disabled) { background: color-mix(in srgb, var(--text) 11%, var(--surface)); }
+[data-ui="vision"] button.primary {
+  background: linear-gradient(135deg, var(--accent), color-mix(in srgb, var(--accent) 70%, var(--brand-2)));
+  color: var(--accent-fg); font-weight: 700; box-shadow: 0 4px 12px color-mix(in srgb, var(--accent) 25%, transparent);
+}
+[data-ui="vision"] button.primary:hover:not(:disabled) { background: var(--accent-hover); }
+[data-ui="vision"] button.ghost,
+[data-ui="vision"] button.icon,
+[data-ui="vision"] .tab { background: transparent; box-shadow: none; }
+[data-ui="vision"] button.ghost:hover:not(:disabled) { background: var(--hover); }
+[data-ui="vision"] button.ghost:focus-visible,
+[data-ui="vision"] button.icon:focus-visible { box-shadow: 0 0 0 3px var(--accent-ring); }
+/* IconBox: cuadrados de cristal de 12px */
+[data-ui="vision"] button.icon {
+  width: 34px; height: 34px; border-radius: 12px; color: var(--accent);
+  background: color-mix(in srgb, var(--text) 6%, transparent);
+}
+[data-ui="vision"] button.icon:hover:not(:disabled) { color: var(--accent-fg); background: var(--accent); }
+
+/* ------------------------------------------------------------ Estructura */
+[data-ui="vision"] .app { padding: var(--gap) var(--gap) 0; gap: var(--gap); }
+[data-ui="vision"] .content { gap: var(--gap); padding-bottom: var(--gap); }
+
+/* -------------------------------------------------------- Barra superior */
+[data-ui="vision"] .topbar {
+  height: 60px; padding: 0 12px 0 18px; border: 1px solid transparent; border-radius: var(--r-card);
+  background: var(--glass) padding-box, var(--edge) border-box;
+  box-shadow: var(--shadow-md);
+}
+[data-ui="vision"] .brand h1 {
+  font-size: 13px; font-weight: 800; text-transform: uppercase; letter-spacing: 3px;
+  background: linear-gradient(98deg, var(--text) 70%, transparent 108%);
+  -webkit-background-clip: text; background-clip: text; color: transparent; -webkit-text-fill-color: transparent;
+}
+[data-ui="vision"] .logo { border-radius: 10px; }
+[data-ui="vision"] .actions { gap: 4px; }
+[data-ui="vision"] .actions .sep { width: 1px; height: 22px; margin: 0 6px; background: var(--sep); transform: rotate(0); }
+
+/* Pestañas de pantalla: como los enlaces de la barra lateral de Vision */
+[data-ui="vision"] .monitor-tabs { gap: 6px; justify-content: flex-start; }
+/* Centradas con márgenes automáticos: con justify-content: center, si no caben, el principio
+   de la primera pestaña queda fuera del área desplazable y no se puede alcanzar. */
+[data-ui="vision"] .monitor-tabs > :first-child { margin-left: auto; }
+[data-ui="vision"] .monitor-tabs > :last-child { margin-right: auto; }
+[data-ui="vision"] .tab {
+  height: 38px; padding: 0 12px 0 6px; border-radius: 15px; color: var(--muted); font-weight: 600;
+  border: 1px solid transparent;
+}
+[data-ui="vision"] .tab svg {
+  box-sizing: content-box; width: 14px; height: 14px; padding: 6px; border-radius: 12px;
+  background: var(--surface-2); color: var(--accent);
+}
+[data-ui="vision"] .tab:hover:not(:disabled) { background: var(--hover); color: var(--text); }
+[data-ui="vision"] .tab.active {
+  color: var(--text); font-weight: 700;
+  background: var(--glass-solid) padding-box, var(--edge) border-box;
+  box-shadow: 0 7px 11px rgba(0, 0, 0, .04), var(--shadow-sm);
+}
+[data-ui="vision"] .tab.active svg { background: var(--accent); color: var(--accent-fg); }
+
+/* ------------------------------------------------------------- Avisos */
+[data-ui="vision"] .error,
+[data-ui="vision"] .warn { border-radius: 14px; }
+[data-ui="vision"] .error { margin: 0; }
+[data-ui="vision"] .chip {
+  height: 24px; padding: 0 10px; border-radius: 10px; text-transform: capitalize; font-weight: 700;
+}
+[data-ui="vision"] .include-banner { margin: 0; border-radius: var(--r-card); }
+[data-ui="vision"] .include-line { border-radius: 12px; }
+
+/* --------------------------------------------------------------- Lienzo */
+[data-ui="vision"] .canvas {
+  border-radius: var(--r-card);
+  border: 1px solid color-mix(in srgb, var(--text) 8%, transparent);
+}
+[data-ui="vision"] .canvas-grid {
+  background-image:
+    linear-gradient(color-mix(in srgb, var(--grid) 100%, transparent) 1px, transparent 1px),
+    linear-gradient(90deg, var(--grid) 1px, transparent 1px);
+}
+
+/* Pantallas: cristal degradado; la seleccionada lleva el marco luminoso */
+[data-ui="vision"] .monitor {
+  --bezel: 4px; --chin: 4px;
+  --bezel-c: color-mix(in srgb, var(--text) 14%, var(--surface-3));
+  --tile-shadow: 0 6px 16px color-mix(in srgb, #000 28%, transparent);
+  border-radius: 14px;
+  background: linear-gradient(145deg, color-mix(in srgb, var(--text) 24%, var(--surface-3)), var(--bezel-c) 55%);
+}
+[data-ui="vision"] .monitor.internal { --chin: 8px; }
+[data-ui="vision"] .monitor:hover { --bezel-c: color-mix(in srgb, var(--accent) 22%, var(--surface-3)); }
+[data-ui="vision"] .monitor.selected {
+  background: radial-gradient(ellipse 120% 100% at 0% 0%, var(--hi), var(--accent) 45%, color-mix(in srgb, var(--accent) 35%, var(--surface-3)));
+  box-shadow: 0 0 0 4px var(--accent-ring), var(--tile-shadow);
+}
+[data-ui="vision"] .monitor.dragging {
+  box-shadow: 0 0 0 4px var(--accent-ring), var(--shadow-lg);
+}
+[data-ui="vision"] .monitor.disabled { background: transparent; box-shadow: none; }
+[data-ui="vision"] .monitor.disabled.selected { background: transparent; box-shadow: 0 0 0 4px var(--accent-ring); }
+[data-ui="vision"] .monitor.mirror { background: var(--mirror-bg); }
+[data-ui="vision"] .monitor.focused:not(.selected) { --bezel-c: color-mix(in srgb, var(--success) 30%, var(--surface-3)); }
+[data-ui="vision"] .monitor-screen {
+  border-radius: 11px;
+  background:
+    radial-gradient(ellipse 90% 70% at 20% 0%, color-mix(in srgb, var(--accent) 16%, transparent), transparent 70%),
+    var(--monitor-bg);
+}
+[data-ui="vision"] .monitor.disabled .monitor-screen { background: var(--surface-3); }
+[data-ui="vision"] .monitor.mirror .monitor-screen { background: transparent; }
+[data-ui="vision"] .monitor-name { font-weight: 700; }
+[data-ui="vision"] .canvas-hint kbd { border-radius: 6px; }
+
+/* ------------------------------------------------------- Panel lateral */
+[data-ui="vision"] .panel {
+  gap: 20px; padding: 22px; border: 1px solid transparent; border-radius: var(--r-card);
+  background: var(--glass) padding-box, var(--edge) border-box;
+  box-shadow: var(--shadow-md);
+}
+/* Que la barra de desplazamiento no invada las esquinas redondeadas. */
+[data-ui="vision"] .panel::-webkit-scrollbar-track { margin-block: 14px; }
+[data-ui="vision"] .panel-title h2 { font-size: var(--fs-xl); font-weight: 800; }
+[data-ui="vision"] .panel-section:not(:first-child),
+[data-ui="vision"] .meta-details { border-top: 0; position: relative; }
+[data-ui="vision"] .panel-section:not(:first-child)::before,
+[data-ui="vision"] .meta-details::before {
+  content: ""; position: absolute; top: 0; left: 0; right: 0; height: 1px; background: var(--sep);
+}
+[data-ui="vision"] .section-title {
+  font-size: var(--fs-xs); font-weight: 700; text-transform: uppercase; letter-spacing: .08em; color: var(--muted);
+}
+[data-ui="vision"] .field > span { font-size: var(--fs-xs); font-weight: 600; letter-spacing: .03em; color: var(--muted); }
+[data-ui="vision"] .meta dt { text-transform: uppercase; font-size: 10px; letter-spacing: .06em; font-weight: 600; }
+[data-ui="vision"] .field.changed select,
+[data-ui="vision"] .field.changed input { border-color: var(--warning-border); }
+[data-ui="vision"] input.invalid { border-color: var(--danger); }
+
+/* -------------------------------------------------------- Interruptores */
+[data-ui="vision"] .toggle-track { width: 40px; height: 22px; background: color-mix(in srgb, var(--text) 18%, var(--surface-3)); }
+[data-ui="vision"] .toggle-track::after { top: 3px; left: 3px; width: 16px; height: 16px; }
+[data-ui="vision"] .toggle input:checked + .toggle-track {
+  background: linear-gradient(135deg, var(--accent), color-mix(in srgb, var(--accent) 70%, var(--brand-2)));
+}
+[data-ui="vision"] .toggle input:checked + .toggle-track::after { transform: translateX(18px); }
+[data-ui="vision"] .toggle:active input:checked + .toggle-track::after { transform: translateX(14px); }
+
+/* --------------------------------------------- Control segmentado */
+[data-ui="vision"] .segmented {
+  border-radius: 14px; background: var(--input-bg); border-color: var(--input-bd);
+}
+[data-ui="vision"] .segmented::before {
+  border-radius: 11px; background: var(--glass-solid);
+  box-shadow: 0 0 0 1px color-mix(in srgb, var(--accent) 45%, transparent), var(--shadow-sm);
+}
+[data-ui="vision"] .segmented button { border-radius: 11px; background: transparent; box-shadow: none; }
+[data-ui="vision"] .segmented button:hover:not(:disabled) { background: transparent; }
+[data-ui="vision"] .segmented button.active,
+[data-ui="vision"] .segmented button.active:hover:not(:disabled) { background: transparent; font-weight: 700; }
+
+/* ------------------------------------------------------ Tarjeta de tapa */
+[data-ui="vision"] .card {
+  padding: 18px; border-radius: var(--r-card); border-color: color-mix(in srgb, var(--text) 10%, transparent);
+  background: var(--glass);
+}
+[data-ui="vision"] .sub { border-left-color: color-mix(in srgb, var(--accent) 35%, transparent); }
+
+/* ------------------------------------------ Barra de acciones y avisos */
+[data-ui="vision"] .action-bar {
+  bottom: 28px; transform: translateX(calc(-50% - (var(--panel-w) + var(--gap)) / 2));
+  max-width: calc(100vw - var(--panel-w) - 4 * var(--gap));
+  padding: 7px 7px 7px 18px; border: 1px solid transparent; border-radius: var(--r-card);
+  /* Sin backdrop-filter: queda sobre el lienzo y se recalcularía en cada fotograma al arrastrar. */
+  background: var(--glass-solid) padding-box, var(--edge) border-box;
+}
+[data-ui="vision"] .toast {
+  border: 1px solid transparent; border-radius: 16px;
+  background: var(--glass-solid) padding-box, var(--edge) border-box;
+}
+[data-ui="vision"] .toast.error {
+  background: var(--danger-soft); border-color: var(--danger-border);
+}
+
+/* ------------------------------------------------ Ventanas estrechas */
+@media (max-width: 820px) {
+  [data-ui="vision"] .topbar { padding: 0 8px 0 12px; }
+}
+@media (max-width: 760px) {
+  [data-ui="vision"] .app { padding: 10px 10px 0; gap: 10px; }
+  [data-ui="vision"] .content { gap: 10px; padding-bottom: 10px; }
+  [data-ui="vision"] .tab { padding: 0 8px 0 5px; }
+  /* El relleno de 22px anulaba el hueco de App.css para la barra de acciones fija. */
+  [data-ui="vision"] .panel { padding-bottom: 84px; }
+  [data-ui="vision"] .action-bar { transform: translateX(-50%); max-width: calc(100vw - 24px); }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  [data-ui="vision"] *, [data-ui="vision"] *::before, [data-ui="vision"] *::after { animation: none !important; transition: none !important; }
+}
