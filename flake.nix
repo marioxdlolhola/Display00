@@ -11,7 +11,7 @@
       mkPackage = pkgs:
         pkgs.rustPlatform.buildRustPackage (finalAttrs: {
           pname = "display00";
-          version = "0.4.8";
+          version = "0.4.9";
           src = self;
 
           cargoLock.lockFile = ./Cargo.lock;
@@ -59,6 +59,11 @@
           postInstall = ''
             substituteInPlace $out/lib/systemd/user/display00d.service \
               --replace-fail /usr/bin/display00d $out/bin/display00d
+            # Launchers without the profile in PATH need an absolute Exec=.
+            for f in $out/share/applications/*.desktop; do
+              [ -e "$f" ] || continue
+              sed -i -E 's|^Exec=display00( |$)|Exec='"$out"'/bin/display00\1|' "$f"
+            done
           '';
 
           meta = {

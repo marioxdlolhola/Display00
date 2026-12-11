@@ -1,5 +1,6 @@
 /** Tema de la interfaz: "system" sigue al tema del escritorio (GTK). */
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
+import { runWithTransition } from "./motion.ts";
 import { COLOR_TOKENS, DEFAULT_DARK, DEFAULT_LIGHT, getTheme, type ThemeDef } from "./themes.ts";
 
 export type ThemeChoice = "system" | string;
@@ -30,8 +31,21 @@ export function resolveTheme(choice: ThemeChoice, prefersDark: boolean): ThemeDe
   return def ?? (getTheme(prefersDark ? DEFAULT_DARK : DEFAULT_LIGHT) as ThemeDef);
 }
 
+/** Último tema pedido; evita un segundo fundido cuando varias instancias de useTheme
+ *  (barra superior y Ajustes) aplican el mismo cambio, o en el doble efecto de StrictMode. */
+let requested: ThemeChoice | undefined;
+
 /** Aplica el tema al documento (también se llama antes del primer render). */
-export function applyTheme(choice: ThemeChoice) {
+export function applyTheme(choice: ThemeChoice, animate = false) {
+  if (!animate) paintTheme(choice);
+  else if (choice !== requested) {
+    requested = choice;
+    runWithTransition(() => paintTheme(choice));
+  }
+}
+
+function paintTheme(choice: ThemeChoice) {
+  requested = choice;
   const def = resolveTheme(choice, media().matches);
   const root = document.documentElement;
   root.dataset.theme = def.id;
@@ -48,9 +62,12 @@ export function themeLabel(choice: ThemeChoice): string {
 
 export function useTheme() {
   const [theme, setTheme] = useState<ThemeChoice>(storedTheme);
+  const booted = useRef(false);
 
   useEffect(() => {
-    applyTheme(theme);
+    // El primer pase ya lo pintó main.tsx (sin transición); solo los cambios del usuario se funden.
+    applyTheme(theme, booted.current);
+    booted.current = true;
     localStorage.setItem(KEY, theme);
     if (theme !== "system") return;
     // Seguir los cambios del tema del escritorio en vivo.

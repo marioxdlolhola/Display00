@@ -586,6 +586,78 @@ mod tests {
         assert_eq!(desktop_exec_arg(Path::new("/a/$b/d")), "\"/a/\\\\$b/d\"");
     }
 
+    const INSTALL_SH: &str = include_str!("../../../scripts/install.sh");
+    const PACKAGING_DESKTOP: &str = include_str!("../../../packaging/display00.desktop");
+
+    #[test]
+    fn install_sh_desktop_exec_igual_que_rust() {
+        let start = "# >>> desktop_exec";
+        let end = "# <<< desktop_exec";
+        let a = INSTALL_SH.find(start).expect("falta marcador de inicio");
+        let b = INSTALL_SH.find(end).expect("falta marcador de fin");
+        assert!(a < b, "marcadores en orden incorrecto");
+        let func = &INSTALL_SH[a + start.len()..b];
+
+        let script = format!("{func}\ndesktop_exec \"$1\"");
+        let paths = [
+            "/home/u/.local/bin/display00",
+            "/home/u/mi dir/display00",
+            "/home/u/100%/display00",
+            "/home/u/$HOME/display00",
+            "/home/u/\"q\"/display00",
+            "/home/u/a\\b/display00",
+            "/home/u/`x`/display00",
+            "/home/u/it's/display00",
+            "/home/u/#c/display00",
+            "/home/u/~/display00",
+            "/home/u/*/display00",
+            "/home/u/(p)/display00",
+            "/home/josé/.local/bin/display00",
+            "/a/%$\"`\\ '/d",
+        ];
+        for p in paths {
+            let out = match std::process::Command::new("bash")
+                .args(["-c", &script, "_", p])
+                .output()
+            {
+                Ok(o) => o,
+                Err(e) => {
+                    eprintln!("bash no disponible, se omite: {e}");
+                    return;
+                }
+            };
+            assert!(
+                out.status.success(),
+                "bash falló para {p:?}: {}",
+                String::from_utf8_lossy(&out.stderr)
+            );
+            let got = String::from_utf8(out.stdout).unwrap();
+            let got = got.strip_suffix('\n').unwrap_or(&got);
+            assert_eq!(got, desktop_exec_arg(Path::new(p)), "ruta {p:?}");
+        }
+    }
+
+    #[test]
+    fn install_sh_escribe_exec_absoluto() {
+        assert!(
+            !INSTALL_SH.contains("install -Dm644 \"$DESKTOP_SRC\""),
+            "install.sh aún instala $DESKTOP_SRC tal cual"
+        );
+        assert!(
+            INSTALL_SH.contains("desktop_exec \"$PREFIX/bin/display00\""),
+            "install.sh no llama a desktop_exec con la ruta absoluta"
+        );
+    }
+
+    #[test]
+    fn packaging_desktop_tiene_un_solo_exec() {
+        let n = PACKAGING_DESKTOP
+            .lines()
+            .filter(|l| l.starts_with("Exec="))
+            .count();
+        assert_eq!(n, 1, "debe haber exactamente una línea Exec=");
+    }
+
     #[test]
     fn pid_sin_runtime_dir_incluye_uid() {
         let p = pid_file();

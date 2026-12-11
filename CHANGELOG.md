@@ -3,6 +3,22 @@
 Todos los cambios relevantes de Display00 se documentan en este archivo.
 El formato sigue [Keep a Changelog](https://keepachangelog.com/es-ES/1.1.0/).
 
+## [0.4.9] - 2026-12-11
+
+### Correcciones
+
+- Display00 ya se abre desde los lanzadores de aplicaciones aunque `~/.local/bin` no esté en su PATH (el instalador escribe la ruta completa del programa en el acceso directo).
+- En ventanas estrechas (por ejemplo en mosaico, por debajo de 900 px) la interfaz ya no se corta: el lienzo pasa arriba y el panel debajo.
+- El botón de autoconfiguración ya indica qué está activado en ventanas estrechas ("Auto").
+- Los botones de icono de la barra superior muestran el foco al usar el teclado.
+- La cuenta atrás de "¿Mantener esta configuración?" avanza de forma continua.
+
+### Mejoras
+
+- Las pantallas del lienzo se dibujan como monitores reales y muestran más o menos información según su tamaño.
+- Animaciones: las pantallas se deslizan a su sitio al organizar, deshacer o ajustar; transición al cambiar de tema; respuesta al pulsar botones e interruptores; indicador deslizante en Extender/Duplicar. Se desactivan si el sistema pide reducir el movimiento.
+- Títulos y textos del panel más claros.
+
 ## [0.4.8] - 2026-12-10
 
 ### Correcciones

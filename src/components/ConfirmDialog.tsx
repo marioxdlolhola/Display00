@@ -2,6 +2,16 @@ import { useEffect, useRef, useState } from "react";
 import { confirmKeyAction } from "../lib/keys";
 import "./dialogs.css";
 
+/** Registra --p como número para poder animarla (WebKitGTK 2.40+). Sin soporte, la cuenta atrás va a saltos. */
+const smoothRing = (() => {
+  try {
+    CSS.registerProperty({ name: "--p", syntax: "<number>", inherits: false, initialValue: "1" });
+    return true;
+  } catch {
+    return typeof CSS !== "undefined" && typeof CSS.registerProperty === "function"; // ya registrada
+  }
+})();
+
 interface Props {
   seconds: number;
   onKeep: () => void;
@@ -40,8 +50,8 @@ export function ConfirmDialog({ seconds, onKeep, onRevert }: Props) {
       <div className="dlg cfm">
         <div className="cfm-body">
           <div
-            className={`cfm-ring ${left <= 5 ? "urgent" : ""}`}
-            style={{ "--p": left / seconds } as React.CSSProperties}
+            className={`cfm-ring ${left <= 5 ? "urgent" : ""} ${smoothRing ? "smooth" : ""}`}
+            style={{ "--p": left / seconds, animationDuration: `${seconds}s` } as React.CSSProperties}
             aria-hidden="true"
           >
             <span>{left}</span>

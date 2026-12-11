@@ -104,7 +104,7 @@ export default function App() {
   const [whatsNew, setWhatsNew] = useState<ChangelogEntry[] | null>(null);
   const whatsNewChecked = useRef(false);
   const refreshSys = useCallback(() => {
-    systemInfo().then(setSysInfo);
+    systemInfo().then(setSysInfo).catch(() => {});
   }, []);
   useEffect(refreshSys, [refreshSys]);
   useEffect(() => {
@@ -459,7 +459,8 @@ export default function App() {
               key={m.id}
               className={`tab ${m.id === selected ? "active" : ""} ${m.disabled ? "off" : ""}`}
               onClick={() => setSelected(m.id)}
-              title={m.description}
+              title={m.description || friendlyName(m)}
+              aria-label={friendlyName(m)}
             >
               {isInternal(m) ? <IconLaptop /> : <IconMonitor />}
               <span>{friendlyName(m)}</span>
@@ -485,9 +486,11 @@ export default function App() {
               className={`auto-btn ${autoOn ? "on" : ""}`}
               onClick={() => requestAuto(!autoOn)}
               title={autoOn ? "Autoconfiguración activada: Display00 gestiona las pantallas" : "Activar la autoconfiguración"}
+              aria-label={`Autoconfiguración: ${autoOn ? "activada" : "desactivada"}`}
             >
               <IconAuto />
-              <span>Autoconfiguración</span>
+              <span className="auto-long">Autoconfiguración</span>
+              <span className="auto-short">Auto</span>
               <span className="auto-state">{autoOn ? "Activada" : "Desactivada"}</span>
             </button>
           )}
@@ -575,6 +578,7 @@ export default function App() {
         />
         {current && (
           <MonitorPanel
+            key={current.id}
             monitor={current}
             original={original.find((o) => o.id === current.id)}
             monitors={monitors}

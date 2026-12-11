@@ -4,13 +4,13 @@
   position: fixed; inset: 0; z-index: 50; padding: 24px;
   display: grid; place-items: center;
   background: var(--backdrop); backdrop-filter: blur(6px);
-  animation: fade var(--t-fast) ease-out;
+  animation: fade var(--t) var(--ease-out);
 }
 .dlg {
   display: flex; flex-direction: column; max-height: min(86vh, 780px);
   background: var(--surface); border: 1px solid var(--border); border-radius: var(--r-xl);
   box-shadow: var(--shadow-lg); overflow: hidden;
-  animation: pop var(--t) var(--ease);
+  animation: pop var(--t-slow) var(--ease-out);
 }
 .dlg-head {
   display: flex; align-items: flex-start; justify-content: space-between; gap: 16px;
@@ -123,6 +123,9 @@
   background: conic-gradient(var(--accent) calc(var(--p) * 360deg), var(--surface-3) 0);
   transition: background 1s linear;
 }
+/* Con --p registrada (ConfirmDialog) la cuenta atrás es una animación continua hasta el plazo real. */
+.cfm-ring.smooth { transition: none; animation: cfm-drain linear forwards; }
+@keyframes cfm-drain { from { --p: 1; } to { --p: 0; } }
 .cfm-ring.urgent { background: conic-gradient(var(--warning) calc(var(--p) * 360deg), var(--surface-3) 0); }
 .cfm-ring span {
   display: grid; place-items: center; width: 50px; height: 50px; border-radius: 50%;
@@ -197,7 +200,7 @@ button.opt small { font-weight: 400; font-size: var(--fs-sm); color: var(--muted
 .ob-logo { width: 64px; height: 64px; }
 .ob-badge { align-self: flex-start; font-size: var(--fs-xs); font-weight: 600; padding: 2px 8px; border-radius: var(--r-full); background: var(--accent-soft); color: var(--accent); }
 .ob-dots { display: flex; gap: 6px; align-items: center; }
-.ob-dots span { width: 7px; height: 7px; border-radius: 50%; background: var(--surface-3); transition: all var(--t) var(--ease); }
+.ob-dots span { width: 7px; height: 7px; border-radius: 50%; background: var(--surface-3); transition: width var(--t) var(--ease-out), background var(--t) var(--ease), opacity var(--t) var(--ease), border-radius var(--t) var(--ease); }
 .ob-dots span.on { background: var(--accent); width: 20px; border-radius: var(--r-full); }
 .ob-dots span.done { background: var(--accent); opacity: .5; }
 
@@ -209,10 +212,17 @@ button.auto-btn {
 button.auto-btn .auto-state {
   font-size: var(--fs-xs); padding: 1px 7px; border-radius: var(--r-full);
   background: var(--surface-3); color: var(--muted);
+  transition: background var(--t) var(--ease), color var(--t) var(--ease);
 }
 button.auto-btn.on { border-color: var(--accent); color: var(--accent); background: var(--accent-soft); }
+button.auto-btn .auto-state::before { content: "○"; margin-right: 4px; }
 button.auto-btn.on .auto-state { background: var(--accent); color: var(--accent-fg); }
-@media (max-width: 1000px) { button.auto-btn span:not(.auto-state) { display: none; } }
+button.auto-btn.on .auto-state::before { content: "●"; }
+button.auto-btn .auto-short { display: none; }
+@media (max-width: 1000px) {
+  button.auto-btn .auto-long { display: none; }
+  button.auto-btn .auto-short { display: inline; }
+}
 
 /* Actualizaciones */
 .update-pill {

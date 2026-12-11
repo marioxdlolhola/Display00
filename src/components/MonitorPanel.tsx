@@ -124,7 +124,11 @@ function DisplayMode({ m, orig, monitors, onChange }: { m: Monitor; orig?: Monit
 
   return (
     <Section title="Modo de visualización">
-      <div className="segmented" role="radiogroup">
+      <div
+        className="segmented"
+        role="radiogroup"
+        style={{ "--seg-n": 2, "--seg-i": m.mirror ? 1 : 0 } as React.CSSProperties}
+      >
         <button
           type="button"
           role="radio"
@@ -221,9 +225,9 @@ export function MonitorPanel({ monitor: m, original: o, monitors, onChange }: Pr
             {m.disabled ? "Desactivado" : "Activo"}
           </span>
         </div>
-        <p className="muted">
-          {m.name}
-          {m.serial ? ` · nº de serie ${m.serial}` : ""}
+        <p className="panel-sub">
+          <code>{m.name}</code>
+          {m.serial && <span>N.º de serie {m.serial}</span>}
         </p>
       </header>
 
@@ -333,7 +337,7 @@ export function MonitorPanel({ monitor: m, original: o, monitors, onChange }: Pr
           <dd>{m.make || "—"}</dd>
           <dt>Modelo</dt>
           <dd>{m.model || "—"}</dd>
-          <dt>Nº de serie</dt>
+          <dt>N.º de serie</dt>
           <dd>{m.serial || "—"}</dd>
           <dt>Modos</dt>
           <dd>{m.availableModes.length}</dd>

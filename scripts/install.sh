@@ -7,7 +7,7 @@
 # Al terminar se habilita e inicia el servicio de usuario (systemd) o se escribe un
 # autoarranque XDG (sin systemd). Un marcador install-kind ('local'; 'appimage' con
 # --appimage) indica al daemon cómo actualizarse. Con --appimage la propia app prepara el
-# servicio en su primer arranque.
+# servicio en su primer arranque. El .desktop se instala con Exec= absoluto ($PREFIX/bin).
 set -euo pipefail
 
 YES=0 SYSTEM=0 UNINSTALL=0 DEPS=1 APPIMAGE_SRC=""
@@ -246,6 +246,40 @@ if ((!PREBUILT)) && [[ -z $APPIMAGE_SRC ]]; then
   cargo build --release -p display00d
 fi
 
+# >>> desktop_exec
+# Ruta escapada para 'Exec=' de un .desktop (igual que desktop_exec_arg en service.rs):
+# '%' se duplica; con caracteres reservados va entre comillas dobles y dentro '\' se
+# escribe 4 veces y '"', '`', '$' con dos barras delante.
+desktop_exec() {
+  local e="${1//\%/%%}" reserved=$' \t\n"\'\\><~|&;$*?#()`' out="" c="" i=0 quote=0
+  for ((i = 0; i < ${#e}; i++)); do
+    c="${e:i:1}"
+    if [[ $reserved == *"$c"* ]]; then quote=1; fi
+    case $c in
+      '\') out+='\\\\' ;;
+      '"' | '`' | '$') out+="\\\\$c" ;;
+      *) out+="$c" ;;
+    esac
+  done
+  if ((quote)); then printf '"%s"\n' "$out"; else printf '%s\n' "$e"; fi
+}
+# <<< desktop_exec
+
+# .desktop de la app con 'Exec=' absoluto: los lanzadores gráficos (Ambxst, etc.) no
+# tienen ~/.local/bin en su PATH y no encontrarían 'display00' a secas.
+install_app_desktop() {
+  $SUDO mkdir -p "$PREFIX/share/applications"
+  local line
+  while IFS= read -r line || [[ -n $line ]]; do
+    # Solo cambia el programa; los argumentos (p. ej. ' %U') se conservan.
+    if [[ $line == Exec=display00 || $line == "Exec=display00 "* ]]; then
+      line="Exec=$(desktop_exec "$PREFIX/bin/display00")${line#Exec=display00}"
+    fi
+    printf '%s\n' "$line"
+  done < "$DESKTOP_SRC" | $SUDO tee "$PREFIX/share/applications/display00.desktop" >/dev/null
+  $SUDO chmod 644 "$PREFIX/share/applications/display00.desktop"
+}
+
 warn_path() {
   case ":$PATH:" in *":$PREFIX/bin:"*) return 0 ;; esac
   say "AVISO: $PREFIX/bin no está en tu PATH y 'display00' no se encontrará. Añádelo:"
@@ -257,7 +291,7 @@ if [[ -n $APPIMAGE_SRC ]]; then
   [[ -f $APPIMAGE_SRC ]] || { echo "No existe el AppImage: $APPIMAGE_SRC" >&2; exit 1; }
   say "Instalando el AppImage en $PREFIX"
   install_bin "$APPIMAGE_SRC" "$PREFIX/bin/display00"
-  $SUDO install -Dm644 "$DESKTOP_SRC" "$PREFIX/share/applications/display00.desktop"
+  install_app_desktop
   $SUDO install -Dm644 "$SVG_SRC" "$PREFIX/share/icons/hicolor/scalable/apps/display00.svg"
   $SUDO install -Dm644 "$ICON_DIR/icon.png" "$PREFIX/share/icons/hicolor/512x512/apps/display00.png"
   have gtk-update-icon-cache && $SUDO gtk-update-icon-cache -qtf "$PREFIX/share/icons/hicolor" 2>/dev/null || true
@@ -280,7 +314,7 @@ fi
 say "Instalando en $PREFIX"
 install_bin "$BIN_DIR/display00" "$PREFIX/bin/display00"
 install_bin "$BIN_DIR/display00d" "$PREFIX/bin/display00d"
-$SUDO install -Dm644 "$DESKTOP_SRC" "$PREFIX/share/applications/display00.desktop"
+install_app_desktop
 $SUDO install -Dm644 "$SVG_SRC" "$PREFIX/share/icons/hicolor/scalable/apps/display00.svg"
 for s in "${ICON_SIZES[@]}"; do
   $SUDO install -Dm644 "$ICON_DIR/${s}x${s}.png" "$PREFIX/share/icons/hicolor/${s}x${s}/apps/display00.png"
@@ -337,14 +371,11 @@ enable_service() {
   fi
   say "Sin systemd: se escribe un autoarranque XDG"
   $SUDO mkdir -p "$(dirname "$AUTOSTART")"
-  local exe="$PREFIX/bin/display00d"
-  exe="${exe//\%/%%}"
-  [[ $exe == *[[:space:]]* ]] && exe="\"$exe\""
   $SUDO tee "$AUTOSTART" >/dev/null <<EOF2
 [Desktop Entry]
 Type=Application
 Name=Display00 (daemon)
-Exec=$exe
+Exec=$(desktop_exec "$PREFIX/bin/display00d")
 X-GNOME-Autostart-enabled=true
 NoDisplay=true
 EOF2

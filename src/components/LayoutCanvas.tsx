@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { fitView } from "../lib/keys";
 import { type Guide, type Rect, settle, snapMove } from "../lib/snap";
-import { logicalSize, type Monitor } from "../lib/types";
+import { isInternal, logicalSize, type Monitor } from "../lib/types";
 import { friendlyName } from "./MonitorPanel";
 
 interface Props {
@@ -25,15 +25,26 @@ export function LayoutCanvas({ monitors, loaded, fitKey, onRetry, selected, onSe
   const drag = useRef<{ id: number; dx: number; dy: number; moved: boolean } | null>(null);
   const [guides, setGuides] = useState<Guide[]>([]);
   const [free, setFree] = useState(false); // Ctrl pulsado durante el arrastre
+  // Los deslizamientos se activan tras la primera medida real (el cuadro inicial es provisional).
+  const [ready, setReady] = useState(false);
 
   useEffect(() => {
     const el = ref.current;
     if (!el) return;
-    const ro = new ResizeObserver(([e]) =>
-      setBox({ w: e.contentRect.width, h: e.contentRect.height }),
-    );
+    let raf = 0;
+    let first = true;
+    const ro = new ResizeObserver(([e]) => {
+      setBox({ w: e.contentRect.width, h: e.contentRect.height });
+      if (first) {
+        first = false;
+        raf = requestAnimationFrame(() => setReady(true));
+      }
+    });
     ro.observe(el);
-    return () => ro.disconnect();
+    return () => {
+      ro.disconnect();
+      cancelAnimationFrame(raf);
+    };
   }, []);
 
   const sizeSig = monitors
@@ -88,7 +99,7 @@ export function LayoutCanvas({ monitors, loaded, fitKey, onRetry, selected, onSe
   return (
     <div
       ref={ref}
-      className="canvas"
+      className={ready ? "canvas animate" : "canvas"}
       onPointerMove={(e) => {
         if (!drag.current) return;
         const p = toLayout(e);
@@ -114,7 +125,11 @@ export function LayoutCanvas({ monitors, loaded, fitKey, onRetry, selected, onSe
       <div className="canvas-grid" />
       {monitors.length === 0 ? (
         <div className="canvas-empty">
-          <p>{loaded ? "No se detecta ninguna pantalla" : "Leyendo pantallas…"}</p>
+          <p>
+            {loaded
+              ? "No se detecta ninguna pantalla. Comprueba que Hyprland está en marcha y vuelve a buscar."
+              : "Leyendo pantallas…"}
+          </p>
           {loaded && (
             <button onClick={onRetry} style={{ pointerEvents: "auto" }}>
               Volver a buscar
@@ -124,11 +139,11 @@ export function LayoutCanvas({ monitors, loaded, fitKey, onRetry, selected, onSe
       ) : (
         <p className="canvas-hint">
           {free ? (
-            <>Movimiento libre</>
+            <>Movimiento libre: suelta para colocar</>
           ) : (
             <>
-              Arrastra para colocar · se enganchan solas · <kbd>Ctrl</kbd> para mover libremente ·
-              flechas para ajustar
+              Arrastra las pantallas para colocarlas; se alinean solas. Mantén <kbd>Ctrl</kbd> para
+              moverlas libremente y usa las flechas para afinar.
             </>
           )}
         </p>
@@ -158,6 +173,7 @@ export function LayoutCanvas({ monitors, loaded, fitKey, onRetry, selected, onSe
               m.disabled && "disabled",
               m.focused && "focused",
               source && "mirror",
+              isInternal(m) && "internal",
             ]
               .filter(Boolean)
               .join(" ")}
@@ -180,21 +196,30 @@ export function LayoutCanvas({ monitors, loaded, fitKey, onRetry, selected, onSe
               drag.current = { id: m.id, dx: p.x - m.x, dy: p.y - m.y, moved: false };
             }}
           >
-            <span className="monitor-name">{friendlyName(m)}</span>
-            <span className="monitor-info">
-              {m.disabled
-                ? "Desactivada"
-                : source
-                  ? `Duplica ${friendlyName(source)}`
-                  : `${m.width}×${m.height} · ${Math.round(m.refreshRate)} Hz`}
-            </span>
-            <span className="monitor-port">
-              {m.name}
-              {m.transform % 4 !== 0 && <i className="monitor-rot">{ROT[m.transform % 4]}</i>}
-            </span>
-            <span className="monitor-pos">
-              {m.x}, {m.y}
-            </span>
+            <div className="monitor-screen">
+              <span className="monitor-port">
+                {m.name}
+                {m.transform % 4 !== 0 && <i className="monitor-rot">{ROT[m.transform % 4]}</i>}
+              </span>
+              <span className="monitor-name">{friendlyName(m)}</span>
+              <span className="monitor-info">
+                {m.disabled ? (
+                  <span>Desactivada</span>
+                ) : source ? (
+                  <span>Duplica {friendlyName(source)}</span>
+                ) : (
+                  <>
+                    <span>
+                      {m.width} × {m.height}
+                    </span>
+                    <span>{Math.round(m.refreshRate)} Hz</span>
+                  </>
+                )}
+              </span>
+              <span className="monitor-pos">
+                {m.x}, {m.y}
+              </span>
+            </div>
           </div>
         );
       })}
