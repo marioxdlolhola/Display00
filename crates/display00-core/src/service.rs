@@ -199,6 +199,13 @@ pub fn is_active() -> bool {
     }
 }
 
+/// Como `is_active`, pero sin lanzar procesos si el fichero de pid ya apunta a un daemon
+/// vivo (el daemon lo escribe siempre al arrancar). Para consultas frecuentes de la
+/// interfaz; `sync` sigue usando `is_active`, que mira la unidad de systemd.
+pub fn is_running() -> bool {
+    running_pid().is_some() || is_active()
+}
+
 pub fn is_enabled() -> bool {
     match mode() {
         Mode::Autostart => autostart_path().exists(),
@@ -431,13 +438,18 @@ fn spawn_detached(bin: &Path) -> Result<(), String> {
             c
         }
     };
-    let child = cmd
+    let mut child = cmd
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null())
         .spawn()
         .map_err(|e| format!("No se pudo arrancar {}: {e}", bin.display()))?;
     let _ = std::fs::write(pid_file(), child.id().to_string());
+    // Somos su padre: si el daemon muere mientras la app sigue abierta, hay que recogerlo.
+    // Un zombi conserva `/proc/<pid>/comm` y parecería vivo (no se volvería a lanzar).
+    std::thread::spawn(move || {
+        let _ = child.wait();
+    });
     Ok(())
 }
 

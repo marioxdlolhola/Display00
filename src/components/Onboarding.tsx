@@ -54,13 +54,17 @@ export function Onboarding({ info, monitors, onTakeover, onFinish }: Props) {
     }
   };
 
+  const [lidBusy, setLidBusy] = useState(false);
   const toggleLid = async (on: boolean) => {
     setLid(on);
+    setLidBusy(true); // una petición cada vez: respuestas desordenadas dejarían otro valor
     try {
       setLid((await setLidMode(on)).enabled);
     } catch (e) {
       setLid(!on);
       setError(String(e));
+    } finally {
+      setLidBusy(false);
     }
   };
 
@@ -132,7 +136,7 @@ export function Onboarding({ info, monitors, onTakeover, onFinish }: Props) {
                     <strong>Apagar la pantalla del portátil al cerrar la tapa</strong>
                     <small>Puedes cambiarlo más tarde.</small>
                   </span>
-                  <input type="checkbox" checked={lid} onChange={(e) => toggleLid(e.target.checked)} />
+                  <input type="checkbox" checked={lid} disabled={lidBusy} onChange={(e) => toggleLid(e.target.checked)} />
                   <span className="toggle-track" />
                 </label>
               </div>
@@ -143,9 +147,11 @@ export function Onboarding({ info, monitors, onTakeover, onFinish }: Props) {
             <>
               <h2 id="ob-title">Todo listo</h2>
               <p>
-                {plan
+                {plan && plan.length > 0
                   ? "Display00 se encargará de tus pantallas. Ahora verás la nueva disposición para que la mantengas o la revierta."
-                  : "Ya puedes organizar tus pantallas. Si quieres que Display00 se encargue de ellas, activa la autoconfiguración desde la barra superior."}
+                  : plan
+                    ? "Display00 se encargará de tus pantallas."
+                    : "Ya puedes organizar tus pantallas. Si quieres que Display00 se encargue de ellas, activa la autoconfiguración desde la barra superior."}
               </p>
             </>
           )}

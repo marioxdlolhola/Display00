@@ -140,6 +140,13 @@ fn state_path() -> PathBuf {
 pub const GRACE: Duration = Duration::from_secs(3);
 /// Tiempo sin altas/bajas de salidas antes de lanzar el bloqueo.
 pub const SETTLE: Duration = Duration::from_millis(1500);
+/// Espera máxima entre reintentos cuando Hyprland rechaza una acción del modo tapa.
+const RETRY_MAX: Duration = Duration::from_secs(5);
+
+/// Espera antes de reintentar tras `failures` ticks seguidos con error (1 s, 2 s, 4 s, 5 s…).
+fn retry_backoff(failures: u32) -> Duration {
+    Duration::from_secs(1 << failures.saturating_sub(1).min(4)).min(RETRY_MAX)
+}
 
 pub struct Clamshell {
     hypr: Hyprland,
@@ -156,6 +163,8 @@ pub struct Clamshell {
     lock_pending: bool,
     /// Cuándo hace falta volver a evaluar sin esperar a otro evento.
     wake: Option<Instant>,
+    /// Ticks seguidos con error (para espaciar los reintentos).
+    failures: u32,
 }
 
 impl Clamshell {
@@ -174,6 +183,7 @@ impl Clamshell {
             absent_since: None,
             lock_pending: false,
             wake: None,
+            failures: 0,
         }
     }
 
@@ -299,16 +309,28 @@ impl Clamshell {
         let Some(internal) = monitors.iter().find(|m| m.is_internal() && !m.disabled) else {
             return Ok(());
         };
+        // Las que no se pudieron aplicar (Hyprland ocupado, recargando...) siguen
+        // pendientes para el próximo intento; las no conectadas se olvidan.
+        let mut result = Ok(());
+        let mut left = Vec::new();
         for name in std::mem::take(&mut self.state.unmirrored) {
+            if result.is_err() {
+                left.push(name);
+                continue;
+            }
             if let Some(ext) = monitors.iter().find(|m| m.name == name && !m.disabled) {
                 log(&format!("{} vuelve a duplicar {}", ext.name, internal.name));
                 let mut e = ext.clone();
                 e.mirror = Some(internal.name.clone());
-                config::apply_partial(&self.hypr, &[e])?;
+                if let Err(err) = config::apply_partial(&self.hypr, &[e]) {
+                    result = Err(err);
+                    left.push(name);
+                }
             }
         }
+        self.state.unmirrored = left;
         self.save();
-        Ok(())
+        result
     }
 
     /// Se ha desactivado el modo tapa: deshacer lo que hubiéramos hecho.
@@ -492,6 +514,16 @@ impl Clamshell {
         };
         if result.is_ok() && lid == Lid::Open {
             result = self.remirror();
+        }
+        // Si Hyprland rechaza la acción, reintentarla cada 250 ms lanzaría hyprctl sin
+        // descanso mientras dure el fallo: se espacia (1, 2, 4 s, máximo 5 s).
+        if result.is_err() {
+            self.failures = self.failures.saturating_add(1);
+            self.wake = self
+                .wake
+                .map(|w| w.max(after + retry_backoff(self.failures)));
+        } else {
+            self.failures = 0;
         }
         self.save();
         result
@@ -715,6 +747,13 @@ pub fn log(msg: &str) {
 mod tests {
     use super::*;
     use Action::*;
+
+    #[test]
+    fn los_reintentos_tras_un_error_se_espacian() {
+        let w: Vec<u64> = (1..=7).map(|n| retry_backoff(n).as_secs()).collect();
+        assert_eq!(w, [1, 2, 4, 5, 5, 5, 5]);
+        assert_eq!(retry_backoff(u32::MAX), RETRY_MAX);
+    }
 
     fn base() -> Input {
         Input {

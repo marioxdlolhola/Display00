@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { confirmKeyAction } from "../lib/keys";
+import { useDialog } from "../lib/useDialog";
 import "./dialogs.css";
 
 /** Registra --p como número para poder animarla (WebKitGTK 2.40+). Sin soporte, la cuenta atrás va a saltos. */
@@ -32,6 +33,13 @@ export function ConfirmDialog({ seconds, onKeep, onRevert }: Props) {
   const done = useRef(false); // una sola decisión, aunque se pulse varias veces
   const decide = useRef({ onKeep, onRevert });
   decide.current = { onKeep, onRevert };
+  // En la pila de diálogos: si aparece sobre otro (Ajustes), Esc revierte aquí en lugar de
+  // cerrar el de abajo, y Tab no se escapa a controles ocultos.
+  const ref = useDialog<HTMLDivElement>(() => {
+    if (done.current) return;
+    done.current = true;
+    decide.current.onRevert();
+  });
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       const a = confirmKeyAction(e.key, (e.target as HTMLElement | null)?.tagName ?? "", e.repeat);
@@ -47,7 +55,7 @@ export function ConfirmDialog({ seconds, onKeep, onRevert }: Props) {
 
   return (
     <div className="dlg-backdrop" role="alertdialog" aria-modal="true" aria-labelledby="cfm-title">
-      <div className="dlg cfm">
+      <div className="dlg cfm" ref={ref}>
         <div className="cfm-body">
           <div
             className={`cfm-ring ${left <= 5 ? "urgent" : ""} ${smoothRing ? "smooth" : ""}`}

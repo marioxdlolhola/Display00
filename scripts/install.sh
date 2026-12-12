@@ -44,6 +44,12 @@ else
   SVG_SRC="$ROOT/assets/logo.svg"
   ICON_DIR="$ROOT/src-tauri/icons"
 fi
+# `sudo ./install.sh` sin --system instalaría en el ~/.local de root (o dejaría ficheros de
+# root en el tuyo si sudo conserva HOME) y `systemctl --user` fallaría.
+if ((EUID == 0 && !SYSTEM)) && [[ -n ${SUDO_USER:-}${DOAS_USER:-} ]]; then
+  echo "No uses sudo/doas: ejecútalo como tu usuario (o con --system para /usr/local)." >&2
+  exit 1
+fi
 # Privilegios solo con --system y sin ser root (la instalación en $HOME nunca usa sudo).
 SUDO=
 if ((SYSTEM)); then
@@ -100,7 +106,7 @@ uninstall() {
   rm -f "$HOME/.local/share/display00/display00d" "$HOME/.local/share/display00/display00d.new" \
     "$HOME/.config/systemd/user/display00d.service"
   rmdir "$HOME/.local/share/display00" 2>/dev/null || true
-  rm -rf "$HOME/.cache/display00" "${XDG_STATE_HOME:-$HOME/.local/state}/display00"
+  rm -rf "${XDG_CACHE_HOME:-$HOME/.cache}/display00" "${XDG_STATE_HOME:-$HOME/.local/state}/display00"
   $SUDO rm -f "$PREFIX/bin/display00" "$PREFIX/bin/display00d" \
     "$PREFIX/share/applications/display00.desktop" \
     "$PREFIX/share/icons/hicolor/scalable/apps/display00.svg" \

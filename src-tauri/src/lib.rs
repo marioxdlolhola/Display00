@@ -7,6 +7,7 @@ use display00_core::{Monitor, config, lid, profiles, service, takeover};
 use serde::Serialize;
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::sync::Mutex;
+use std::time::Duration;
 use tauri::{AppHandle, Emitter, Manager, RunEvent, State};
 
 #[derive(Serialize)]
@@ -80,7 +81,7 @@ async fn lid_status() -> Result<LidStatus, String> {
             lid::Lid::Closed => "closed",
         }),
         enabled: Settings::load().lid_mode,
-        active: service::is_active(),
+        active: service::is_running(),
         conflict,
     })
 }
@@ -88,12 +89,21 @@ async fn lid_status() -> Result<LidStatus, String> {
 /// Guarda los ajustes y arranca/para el daemon según haga falta. Si la unidad la gestiona
 /// un paquete (o no hace falta el daemon) no se necesita localizar el binario.
 fn store_settings(settings: &Settings) -> Result<(), String> {
+    // Se comprueba antes de guardar: si no, el ajuste quedaría cambiado en disco mientras
+    // la interfaz muestra el error y el valor anterior.
+    let bin = daemon_bin()?;
     settings.save()?;
-    let bin = service::find_daemon().ok();
-    if bin.is_none() && !service::is_managed() {
-        return Err(service::find_daemon().unwrap_err());
-    }
     service::sync(settings, bin.as_deref())
+}
+
+/// Binario del daemon, o `None` si la unidad la gestiona un paquete; error si no hay forma
+/// de arrancarlo.
+fn daemon_bin() -> Result<Option<std::path::PathBuf>, String> {
+    match service::find_daemon() {
+        Ok(b) => Ok(Some(b)),
+        Err(_) if service::is_managed() => Ok(None),
+        Err(e) => Err(e),
+    }
 }
 
 /// Activa o desactiva el modo tapa.
@@ -251,6 +261,8 @@ async fn takeover() -> Result<TakeoverReport, String> {
     // Se valida todo antes de escribir nada: si el desactivado no es posible, no se toca nada.
     let conflicts = takeover::scan()?;
     takeover::validate_disable(&conflicts)?;
+    daemon_bin()?; // sin daemon no hay autoconfiguración: no tocar la configuración
+
     let mut db = match profiles::Db::load()? {
         Some(db) => db,
         None => profiles::Db::seed(&monitors),
@@ -331,15 +343,35 @@ async fn complete_onboarding() -> Result<(), String> {
     Settings::load().save()
 }
 
+const REPO_URL: &str = "https://github.com/marioxdlolhola/Display00";
+
+/// Abre el repositorio en el navegador: la webview no abre enlaces `target="_blank"`.
+/// Solo esta URL fija (la interfaz no puede pedir abrir otra cosa).
 #[tauri::command]
-fn get_settings() -> Settings {
+async fn open_repo() -> Result<(), String> {
+    let mut child = std::process::Command::new("xdg-open")
+        .arg(REPO_URL)
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .spawn()
+        .map_err(|e| format!("No se pudo abrir el navegador: {e}"))?;
+    // Recogerlo al terminar (xdg-open puede esperar al navegador): sin zombis.
+    std::thread::spawn(move || {
+        let _ = child.wait();
+    });
+    Ok(())
+}
+
+#[tauri::command]
+async fn get_settings() -> Settings {
     Settings::load()
 }
 
 /// Guarda las opciones de bloqueo (los interruptores de funciones tienen sus propios
 /// comandos, para no pisarlos con un estado antiguo de la interfaz).
 #[tauri::command]
-fn save_settings(settings: Settings) -> Result<Settings, String> {
+async fn save_settings(settings: Settings) -> Result<Settings, String> {
     let mut current = Settings::load();
     current.lock_on_lid_close = settings.lock_on_lid_close;
     current.lock_command = settings.lock_command;
@@ -354,6 +386,9 @@ fn save_settings(settings: Settings) -> Result<Settings, String> {
 // ---------------------------------------------------------------------------
 
 const REVERT_SECS: u64 = 15;
+/// Margen del temporizador real sobre la cuenta atrás que se muestra (que empieza algo
+/// después): pulsar «Mantener» viendo «1 s» nunca debe llegar tarde.
+const REVERT_GRACE: Duration = Duration::from_millis(1000);
 
 #[derive(Default)]
 struct Pending {
@@ -470,7 +505,7 @@ async fn apply_monitors(
     };
 
     std::thread::spawn(move || {
-        std::thread::sleep(std::time::Duration::from_secs(REVERT_SECS));
+        std::thread::sleep(Duration::from_secs(REVERT_SECS) + REVERT_GRACE);
         let state = app.state::<PendingState>();
         let mut p = lock(&state);
         if p.id != id {
@@ -612,7 +647,8 @@ pub fn run() {
             complete_onboarding,
             update_status,
             check_updates,
-            install_update
+            install_update,
+            open_repo
         ])
         .build(tauri::generate_context!())
         .expect("error al iniciar Display00");

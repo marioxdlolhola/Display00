@@ -537,6 +537,7 @@ fn http_get(url: &str) -> Result<Vec<u8>, String> {
         .stdin(Stdio::null())
         .stderr(Stdio::null())
         .output();
+    let curl_ran = curl.is_ok();
     if let Ok(mut o) = curl
         && let Some(nl) = o.stdout.iter().rposition(|&b| b == b'\n')
     {
@@ -551,6 +552,11 @@ fn http_get(url: &str) -> Result<Vec<u8>, String> {
         if code >= 400 {
             return Err(http_error(code, url));
         }
+    }
+    // wget solo si no hay curl: si curl falló (red, tamaño máximo superado...), wget no
+    // aporta nada y no tiene límite de tamaño (todo el cuerpo acabaría en memoria).
+    if curl_ran {
+        return Err(format!("no se pudo descargar {url} ({NET_HINT})"));
     }
     let wget = Command::new("wget")
         .args([
@@ -656,6 +662,17 @@ fn work_dir() -> PathBuf {
         .map(PathBuf::from)
         .unwrap_or_else(|| home().join(".cache"))
         .join("display00/update")
+}
+
+/// Borra lo que dejaron instalaciones anteriores (el `install.sh` de una instalación local
+/// reinicia el daemon que lo lanzó, así que su limpieza final nunca llega a ejecutarse).
+/// Se llama con el bloqueo tomado: no hay otra instalación usando estas carpetas.
+fn clean_work_dir(root: &Path) {
+    for e in std::fs::read_dir(root).into_iter().flatten().flatten() {
+        if e.file_type().is_ok_and(|t| t.is_dir()) {
+            let _ = std::fs::remove_dir_all(e.path());
+        }
+    }
 }
 
 /// Crea (vacío) un directorio solo accesible por el usuario actual.
@@ -905,6 +922,7 @@ pub fn install(status: &UpdateStatus, prompt: bool) -> Result<(), String> {
         .ok_or("versión sin firma, no se instala")?;
 
     let _lock = InstallLock::acquire(&work_dir())?;
+    clean_work_dir(&work_dir());
     let dir = private_dir(&work_dir().join(&version))?;
     let result = (|| {
         let sums = http_get(sums_url)?;
@@ -934,6 +952,24 @@ pub fn install(status: &UpdateStatus, prompt: bool) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn limpia_restos_de_instalaciones_anteriores() {
+        let root = std::env::temp_dir().join(format!("d00-upd-clean-{}", std::process::id()));
+        for v in ["0.4.1/extract", "0.4.2"] {
+            std::fs::create_dir_all(root.join(v)).unwrap();
+        }
+        std::fs::write(root.join("0.4.1/x.tar.gz"), "x").unwrap();
+        std::fs::write(root.join("install.lock"), "1").unwrap();
+        clean_work_dir(&root);
+        let left: Vec<String> = std::fs::read_dir(&root)
+            .unwrap()
+            .flatten()
+            .map(|e| e.file_name().to_string_lossy().into_owned())
+            .collect();
+        assert_eq!(left, ["install.lock"]);
+        let _ = std::fs::remove_dir_all(&root);
+    }
 
     #[test]
     fn versiones() {

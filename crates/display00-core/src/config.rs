@@ -466,7 +466,16 @@ pub fn render_file(monitors: &[Monitor], existing: &str, lua: bool) -> String {
     let kept: Vec<_> = previous
         .into_iter()
         // Se descarta si es de un monitor conectado, tanto por `desc:` como por nombre.
-        .filter(|(o, _)| !current.contains(o) && !monitors.iter().any(|m| &m.name == o))
+        // También la `desc:` de uno que ahora se identifica por conector (dos iguales):
+        // seguiría aplicándose a ambos y pisaría sus reglas.
+        .filter(|(o, _)| {
+            !current.contains(o)
+                && !monitors.iter().any(|m| {
+                    &m.name == o
+                        || o.strip_prefix("desc:")
+                            .is_some_and(|d| !d.is_empty() && d == m.description)
+                })
+        })
         .collect();
     if !kept.is_empty() {
         s.push_str(if lua {
@@ -537,9 +546,15 @@ fn backup_existing(path: &Path, existing: &str) -> Result<(), String> {
 
 /// Escribe un fichero con temporal + `rename` en su carpeta (nunca queda a medias).
 /// Sigue los enlaces simbólicos (se escribe el fichero real, el enlace se conserva) y
-/// mantiene los permisos. Si no se puede crear el temporal (carpeta de solo lectura,
-/// montaje de un solo fichero...) escribe directamente.
+/// mantiene los permisos. Si no se puede crear el temporal (carpeta de solo lectura) o
+/// sustituir el fichero (montaje de un solo fichero...) escribe directamente; si lo que
+/// falla es la propia escritura (disco lleno, cuota...), devuelve el error sin tocar el
+/// original: reescribirlo a mano lo dejaría truncado.
 pub(crate) fn write_atomic(path: &Path, content: &str) -> std::io::Result<()> {
+    use std::io::Write;
+    use std::sync::atomic::{AtomicU64, Ordering};
+    // Varios hilos del mismo proceso (comandos de la app) pueden guardar a la vez.
+    static SEQ: AtomicU64 = AtomicU64::new(0);
     let real = resolve_target(path);
     // Contenido idéntico: no se toca el fichero (Hyprland vigila su configuración y
     // recarga con cualquier escritura o `rename`, aunque no cambie nada).
@@ -547,15 +562,26 @@ pub(crate) fn write_atomic(path: &Path, content: &str) -> std::io::Result<()> {
         return Ok(());
     }
     let name = real.file_name().and_then(|n| n.to_str()).unwrap_or("file");
-    let tmp = real.with_file_name(format!(".{name}.d00-tmp-{}", std::process::id()));
-    let attempt = || -> std::io::Result<()> {
-        std::fs::write(&tmp, content)?;
-        if let Ok(meta) = std::fs::metadata(&real) {
-            std::fs::set_permissions(&tmp, meta.permissions())?;
-        }
-        std::fs::rename(&tmp, &real)
+    let tmp = real.with_file_name(format!(
+        ".{name}.d00-tmp-{}-{}",
+        std::process::id(),
+        SEQ.fetch_add(1, Ordering::Relaxed)
+    ));
+    let Ok(mut f) = std::fs::File::create(&tmp) else {
+        return std::fs::write(&real, content);
     };
-    attempt().or_else(|_| {
+    let written = f.write_all(content.as_bytes()).and_then(|()| {
+        if let Ok(meta) = std::fs::metadata(&real) {
+            f.set_permissions(meta.permissions())?;
+        }
+        Ok(())
+    });
+    drop(f);
+    if let Err(e) = written {
+        let _ = std::fs::remove_file(&tmp);
+        return Err(e);
+    }
+    std::fs::rename(&tmp, &real).or_else(|_| {
         let _ = std::fs::remove_file(&tmp);
         std::fs::write(&real, content)
     })
@@ -862,6 +888,26 @@ hl.monitor({
         );
         assert!(out.contains("desc:CDY XGM27PRO2KV3"), "{out}");
         assert_eq!(out.matches("hl.monitor(").count(), 2, "{out}");
+    }
+
+    #[test]
+    fn dos_monitores_iguales_descartan_la_regla_desc_antigua() {
+        let mut a = mon("DP-1", "AOC 24G2 X", 0);
+        let mut b = mon("DP-2", "AOC 24G2 X", 1920);
+        (a.dup_desc, b.dup_desc) = (true, true);
+        let old = render_file(&[mon("DP-1", "AOC 24G2 X", 500)], "", true);
+        assert!(old.contains("desc:AOC 24G2 X"), "{old}");
+        let out = render_file(&[a, b], &old, true);
+        assert!(!out.contains("desc:AOC 24G2 X"), "{out}");
+        assert!(!out.contains("500x0"), "{out}");
+        assert_eq!(out.matches("hl.monitor(").count(), 2, "{out}");
+    }
+
+    #[test]
+    fn almohadilla_en_la_descripcion_usa_el_conector() {
+        let m = mon("HDMI-A-1", "Foo #2", 0);
+        assert_eq!(m.output_id(), "HDMI-A-1");
+        assert!(conf_rule(&m).starts_with("monitor=HDMI-A-1,"));
     }
 
     #[test]

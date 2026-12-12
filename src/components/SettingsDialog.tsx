@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import type { KeyboardEvent } from "react";
-import { checkUpdates, forgetMonitor, getSettings, installUpdate, knownMonitors, saveSettings, systemInfo } from "../lib/api";
+import { checkUpdates, forgetMonitor, getSettings, installUpdate, knownMonitors, openRepo, saveSettings, systemInfo } from "../lib/api";
 import { autoExplanation, isManualKind, kindLabel, relativeTime } from "../lib/updates";
 import pkg from "../../package.json";
 import type { KnownMonitor, SystemInfo, UpdateStatus } from "../lib/types";
@@ -463,7 +463,15 @@ export function SettingsDialog({ onClose, autoOn, onRequestAuto, onRestore, chan
                 )}
                 <dt>Repositorio</dt>
                 <dd className="mono">
-                  <a href="https://github.com/marioxdlolhola/Display00" target="_blank" rel="noreferrer">
+                  <a
+                    href="https://github.com/marioxdlolhola/Display00"
+                    target="_blank"
+                    rel="noreferrer"
+                    onClick={(e) => {
+                      e.preventDefault();
+                      openRepo().catch((err) => upd.onToast(String(err), "error"));
+                    }}
+                  >
                     https://github.com/marioxdlolhola/Display00
                   </a>
                 </dd>

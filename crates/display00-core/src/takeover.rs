@@ -337,6 +337,9 @@ impl Walk {
     ) -> Option<ConflictKind> {
         let mut conflict = false;
         let mut descend = Vec::new();
+        // Un comodín (`conf.d/*.conf`) carga también binds, reglas...: desactivar la línea
+        // entera los perdería. Se entra en cada fichero y solo se comentan sus `monitor=`.
+        let wildcard = targets.len() > 1;
         for t in targets {
             if same_file(t, &self.ours) {
                 if targets.len() == 1 {
@@ -345,7 +348,7 @@ impl Walk {
                 continue;
             }
             let name = t.file_stem().and_then(|n| n.to_str()).unwrap_or("");
-            if name.to_lowercase().contains("monitor") {
+            if !wildcard && name.to_lowercase().contains("monitor") {
                 conflict = true;
             } else {
                 descend.push(t.clone());

@@ -8,6 +8,7 @@ export function LidCard() {
   const [status, setStatus] = useState<LidStatus | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [loadError, setLoadError] = useState<string | null>(null);
   const [settings, setSettings] = useState<Settings | null>(null);
   const [available, setAvailable] = useState(true);
 
@@ -17,7 +18,13 @@ export function LidCard() {
 
   useEffect(() => {
     if (!available) return;
-    const load = () => lidStatus().then(setStatus).catch((e) => setError(String(e)));
+    const load = () =>
+      lidStatus()
+        .then((s) => {
+          setStatus(s);
+          setLoadError(null);
+        })
+        .catch((e) => setLoadError(String(e)));
     load();
     getSettings().then(setSettings).catch((e) => setError(String(e)));
     // La tapa llega al instante por evento; el estado del servicio, cada pocos segundos.
@@ -29,7 +36,20 @@ export function LidCard() {
     };
   }, [available]);
 
-  if (!available || !status || !status.lid) return null;
+  if (!available) return null;
+  // Sin estado (Hyprland no responde...): mostrar el error en vez de ocultar la tarjeta.
+  if (!status) {
+    const msg = loadError ?? error;
+    return msg ? (
+      <section className="card">
+        <div className="card-head">
+          <h3>Tapa del portátil</h3>
+        </div>
+        <p className="warn">{msg}</p>
+      </section>
+    ) : null;
+  }
+  if (!status.lid) return null;
 
   const toggle = async (enabled: boolean) => {
     setBusy(true);
@@ -99,7 +119,7 @@ export function LidCard() {
             <span className="toggle-track" />
           </label>
           {settings.lockOnLidClose && (
-            <div className="field">
+            <label className="field">
               <span>Comando de bloqueo</span>
               <input
                 type="text"
@@ -107,7 +127,7 @@ export function LidCard() {
                 defaultValue={settings.lockCommand}
                 onBlur={(e) => updateSettings({ lockCommand: e.target.value })}
               />
-            </div>
+            </label>
           )}
         </div>
       )}

@@ -386,13 +386,32 @@ impl Hyprland {
     pub fn events(&self) -> Result<impl Iterator<Item = String> + use<>, String> {
         let s = UnixStream::connect(self.dir.join(".socket2.sock"))
             .map_err(|e| format!("No se pudo abrir el socket de eventos: {e}"))?;
-        Ok(BufReader::new(s).lines().map_while(Result::ok))
+        Ok(event_lines(s))
     }
+}
+
+/// Líneas de eventos. Se leen como bytes: un título de ventana que no es UTF-8 válido
+/// (`windowtitle>>…` de un cliente Xwayland en Latin-1) no debe cortar el flujo, que solo
+/// termina en EOF o con un error de lectura real.
+fn event_lines<R: Read>(r: R) -> impl Iterator<Item = String> {
+    BufReader::new(r)
+        .split(b'\n')
+        .map_while(Result::ok)
+        .map(|l| String::from_utf8_lossy(&l).into_owned())
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn eventos_con_utf8_invalido_no_cortan_el_flujo() {
+        let raw: &[u8] = b"monitoradded>>DP-1\nactivewindow>>x,caf\xe9\nmonitorremoved>>DP-1\n";
+        let lines: Vec<String> = event_lines(raw).collect();
+        assert_eq!(lines.len(), 3, "{lines:?}");
+        assert_eq!(lines[0], "monitoradded>>DP-1");
+        assert_eq!(lines[2], "monitorremoved>>DP-1");
+    }
 
     fn tmp(name: &str) -> PathBuf {
         let d = std::env::temp_dir().join(format!("d00-ipc-{name}-{}", std::process::id()));

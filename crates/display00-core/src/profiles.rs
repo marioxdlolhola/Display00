@@ -166,8 +166,12 @@ impl Db {
         let json = serde_json::to_string_pretty(self).map_err(|e| e.to_string())?;
         // Nombre propio por proceso: la app y el daemon pueden guardar a la vez.
         let tmp = tmp_path(&p);
-        std::fs::write(&tmp, json).map_err(|e| e.to_string())?;
-        std::fs::rename(tmp, p).map_err(|e| e.to_string())
+        std::fs::write(&tmp, json)
+            .and_then(|()| std::fs::rename(&tmp, p))
+            .map_err(|e| {
+                let _ = std::fs::remove_file(&tmp);
+                e.to_string()
+            })
     }
 
     /// Primera ejecución: se importa lo que ya hay (monitores conectados tal como están y
@@ -779,11 +783,15 @@ mod tests {
 
 /// Marca de "cambio de la app pendiente de confirmar": el daemon no aprende mientras exista.
 fn pending_marker() -> PathBuf {
-    std::env::var_os("XDG_RUNTIME_DIR")
-        .filter(|v| !v.is_empty())
-        .map(PathBuf::from)
-        .unwrap_or_else(std::env::temp_dir)
-        .join("display00-pending")
+    match std::env::var_os("XDG_RUNTIME_DIR").filter(|v| !v.is_empty()) {
+        Some(d) => PathBuf::from(d).join("display00-pending"),
+        None => {
+            // `/tmp` es compartido: con el uid en el nombre otro usuario no puede plantarla.
+            // SAFETY: `getuid` no tiene precondiciones ni puede fallar.
+            let uid = unsafe { libc::getuid() };
+            std::env::temp_dir().join(format!("display00-pending-{uid}"))
+        }
+    }
 }
 
 /// La app avisa de que hay (o ya no hay) un cambio pendiente de confirmar.

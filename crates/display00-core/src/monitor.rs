@@ -95,12 +95,13 @@ impl Monitor {
 
     /// Identificador estable para reglas de monitor (como nwg-displays): `desc:<descripción>`.
     pub fn output_id(&self) -> String {
-        // Las reglas clásicas separan por comas (y `--batch` por `;`): una descripción con
-        // ellas no se puede expresar, así que se usa el nombre del conector (igual si dos
-        // monitores comparten descripción: una regla `desc:` se aplicaría a ambos).
+        // Las reglas clásicas separan por comas (y `--batch` por `;`; `#` abre un
+        // comentario): una descripción con ellos no se puede expresar, así que se usa el
+        // nombre del conector (igual si dos monitores comparten descripción: una regla
+        // `desc:` se aplicaría a ambos).
         if self.description.is_empty()
             || self.dup_desc
-            || self.description.contains([',', ';'])
+            || self.description.contains([',', ';', '#'])
             || self.description.contains(char::is_control)
             || self.description.trim() != self.description
         {

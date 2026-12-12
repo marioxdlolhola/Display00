@@ -225,6 +225,28 @@ fn own_include_with_tilde_is_skipped() {
 }
 
 #[test]
+fn glob_matching_a_monitors_file_is_not_disabled_whole() {
+    let t = Tmp::new();
+    t.write("hyprland.conf", "source = conf.d/*.conf\n");
+    t.write("conf.d/binds.conf", "bind = SUPER, Q, exec, kitty\n");
+    t.write("conf.d/monitors-old.conf", "monitor=DP-1,1920x1080,0x0,1\n");
+    let c = scan_in(t.p()).unwrap();
+    // Solo la regla del fichero de monitores; la línea `source` (y los binds) se conservan.
+    assert_eq!(kinds(&c), vec![ConflictKind::MonitorRule], "{c:?}");
+    assert!(c[0].file.ends_with("conf.d/monitors-old.conf"), "{c:?}");
+    disable_in(t.p(), &c).unwrap();
+    assert_eq!(t.read("hyprland.conf"), "source = conf.d/*.conf\n");
+    assert_eq!(
+        t.read("conf.d/binds.conf"),
+        "bind = SUPER, Q, exec, kitty\n"
+    );
+    assert!(
+        t.read("conf.d/monitors-old.conf")
+            .starts_with("# [Display00] desactivado: ")
+    );
+}
+
+#[test]
 fn nested_sources_relative_and_glob() {
     let t = Tmp::new();
     t.write(

@@ -42,12 +42,14 @@ import { isNoHyprland, restoreSummary, takeoverSummary } from "./lib/conflicts";
 import { showUpdatePill } from "./lib/updates";
 import { arrange, layoutProblem } from "./lib/layout";
 import { settle } from "./lib/snap";
+import { reflowsLayout, settleMonitor } from "./lib/reflow";
 import { systemInfo } from "./lib/api";
 import { isInternal, logicalSize, type ConfigPreview, type Monitor, type SystemInfo, type UpdateStatus } from "./lib/types";
 import { WhatsNew } from "./components/WhatsNew";
 import { markSeen, parseChangelog, whatsNewToShow, type ChangelogEntry } from "./lib/changelog";
 import changelogMd from "../CHANGELOG.md?raw";
 import pkg from "../package.json";
+import { useDialog } from "./lib/useDialog";
 import "./App.css";
 
 /** Campos que el usuario puede editar (para saber si hay cambios). */
@@ -252,8 +254,10 @@ export default function App() {
   };
 
   const discard = () => {
+    // Se puede deshacer (Ctrl+Z) por si Esc se pulsó sin querer.
+    history.current.last = 0;
+    checkpoint();
     setMonitors(originalRef.current);
-    resetHistory();
     setFitKey((k) => k + 1);
   };
 
@@ -261,12 +265,14 @@ export default function App() {
     checkpoint();
     setMonitors((ms) => {
       const target = ms.find((m) => m.id === id);
-      return ms.map((m) => {
+      const next = ms.map((m) => {
         if (m.id === id) return { ...m, ...patch };
         // Si se desactiva una pantalla, las que la duplicaban vuelven a extender.
         if (patch.disabled && target && m.mirror === target.name) return { ...m, mirror: null };
         return m;
       });
+      // Otro tamaño (escala, modo, rotación) o reactivarla: sin hueco ni solapamiento.
+      return reflowsLayout(patch) ? settleMonitor(next, id) : next;
     });
   }, [checkpoint]);
 
@@ -384,7 +390,7 @@ export default function App() {
   // Atajos de teclado. `act` siempre apunta a las funciones del último render.
   const act = useRef({ apply: () => {}, discard: () => {}, undo: () => {}, nudge: (_dx: number, _dy: number) => {} });
   const showOnboarding = !!sysInfo?.firstRun && !onboarded && sysInfo.hyprlandRunning !== false;
-  const modalOpen = showSettings || autoDlg !== null || showOnboarding || !!preview || showKeys || pending !== null || !!whatsNew;
+  const modalOpen = showSettings || autoDlg !== null || showOnboarding || !!preview || showKeys || pending !== null || !!whatsNew || themeMenu;
   // Novedades tras actualizar: una sola vez por arranque, sin solaparse con otros modales.
   useEffect(() => {
     if (!sysInfo || whatsNewChecked.current) return;
@@ -421,7 +427,8 @@ export default function App() {
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
-      if (modalOpen) return;
+      // Un menú o diálogo ya atendió la tecla (p. ej. ↑/↓ en el menú de tema).
+      if (modalOpen || e.defaultPrevented) return;
       const el = e.target as HTMLElement;
       const typing = /^(INPUT|SELECT|TEXTAREA)$/.test(el.tagName);
       const mod = e.ctrlKey || e.metaKey;
@@ -699,43 +706,66 @@ export default function App() {
       )}
 
       {preview && (
-        <div className="modal-backdrop" onClick={() => setPreview(null)} onKeyDown={(e) => e.key === "Escape" && setPreview(null)}>
-          <div className="modal" onClick={(e) => e.stopPropagation()}>
-            <header>
-              <h2>Configuración generada</h2>
-              <div className="tabs">
-                <button
-                  className={format === "lua" ? "active" : ""}
-                  onClick={() => setFormat("lua")}
-                >
-                  monitors.lua
-                </button>
-                <button
-                  className={format === "conf" ? "active" : ""}
-                  onClick={() => setFormat("conf")}
-                >
-                  monitors.conf
-                </button>
-              </div>
-            </header>
-            <pre>{preview[format]}</pre>
-            <footer>
-              <button
-                onClick={() =>
-                  navigator.clipboard
-                    .writeText(preview[format])
-                    .then(() => flash("Copiado al portapapeles"), fail)
-                }
-              >
-                Copiar
-              </button>
-              <button className="primary" autoFocus onClick={() => setPreview(null)}>
-                Cerrar
-              </button>
-            </footer>
-          </div>
-        </div>
+        <PreviewDialog
+          preview={preview}
+          format={format}
+          onFormat={setFormat}
+          onClose={() => setPreview(null)}
+          onCopy={() =>
+            navigator.clipboard
+              .writeText(preview[format])
+              .then(() => flash("Copiado al portapapeles"), fail)
+          }
+        />
       )}
+    </div>
+  );
+}
+
+/** Vista previa de la configuración generada (diálogo accesible: foco atrapado, Esc cierra). */
+function PreviewDialog({
+  preview,
+  format,
+  onFormat,
+  onClose,
+  onCopy,
+}: {
+  preview: ConfigPreview;
+  format: "lua" | "conf";
+  onFormat: (f: "lua" | "conf") => void;
+  onClose: () => void;
+  onCopy: () => void;
+}) {
+  const ref = useDialog<HTMLDivElement>(onClose);
+  return (
+    <div className="modal-backdrop" onClick={onClose}>
+      <div
+        ref={ref}
+        className="modal"
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby="preview-title"
+        onClick={(e) => e.stopPropagation()}
+      >
+        <header>
+          <h2 id="preview-title">Configuración generada</h2>
+          <div className="tabs">
+            <button className={format === "lua" ? "active" : ""} aria-pressed={format === "lua"} onClick={() => onFormat("lua")}>
+              monitors.lua
+            </button>
+            <button className={format === "conf" ? "active" : ""} aria-pressed={format === "conf"} onClick={() => onFormat("conf")}>
+              monitors.conf
+            </button>
+          </div>
+        </header>
+        <pre>{preview[format]}</pre>
+        <footer>
+          <button onClick={onCopy}>Copiar</button>
+          <button className="primary" autoFocus onClick={onClose}>
+            Cerrar
+          </button>
+        </footer>
+      </div>
     </div>
   );
 }

@@ -3,6 +3,32 @@
 Todos los cambios relevantes de Display00 se documentan en este archivo.
 El formato sigue [Keep a Changelog](https://keepachangelog.com/es-ES/1.1.0/).
 
+## [0.5.2] - 2026-12-12
+
+### Correcciones
+
+- Con el disco lleno (o sin cuota), guardar ya no puede dejar `hyprland.conf` o `monitors.lua` cortados a medias: el fichero original se conserva intacto.
+- Al tomar el control, una línea `source = carpeta/*.conf` ya no se desactiva entera (con tus binds y reglas) porque uno de los ficheros se llame "monitors": solo se comentan sus reglas de monitor.
+- Con dos monitores idénticos ya no se conserva una regla antigua por descripción que pisaba la configuración de ambos.
+- Un título de ventana con caracteres no válidos ya no hace que el daemon y la app pierdan los avisos de Hyprland.
+- Si Hyprland rechaza reactivar la pantalla del portátil, el modo tapa reintenta con calma en lugar de insistir cuatro veces por segundo.
+- Si falla volver a duplicar una pantalla al abrir la tapa, se vuelve a intentar más tarde en lugar de olvidarlo.
+- Las actualizaciones automáticas ya no acumulan descargas antiguas en `~/.cache/display00` (se limpian en la siguiente).
+- Cambiar la escala, la resolución o la rotación, o volver a activar una pantalla, ya no deja huecos ni pantallas solapadas: se recoloca sola.
+- Moverse con las flechas por el menú de tema ya no desplaza la pantalla seleccionada.
+- Esc ya no pierde los cambios para siempre: Ctrl+Z los recupera.
+- Si el aviso "¿Mantener esta configuración?" aparece sobre Ajustes, Esc revierte (como debe) y el teclado no se escapa a Ajustes.
+- El enlace al repositorio en Ajustes → Acerca de abre el navegador.
+- La tarjeta de la tapa muestra los errores en vez de desaparecer, y el asistente inicial ya no promete una disposición que no va a mostrar.
+- Activar una función sin el daemon disponible ya no deja el ajuste guardado mientras la interfaz dice lo contrario.
+- `install.sh` se niega a ejecutarse con sudo sin `--system` (instalaba en la carpeta de root).
+
+### Mejoras
+
+- La vista previa de la configuración es un diálogo accesible (el foco no se escapa y Esc la cierra).
+- La interfaz tiene una política de seguridad de contenido (CSP) estricta.
+- La tarjeta de la tapa ya no lanza `systemctl` cada 5 segundos para saber si el servicio está activo.
+
 ## [0.5.1] - 2026-12-11
 
 ### Mejoras
